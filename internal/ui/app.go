@@ -74,13 +74,16 @@ type model struct {
 	// showHidden toggles dot-file visibility in both panes (`.`); hidden by default.
 	showHidden bool
 
-	// showHelp toggles the keyboard-tips footer (`?`); hidden by default so the
-	// listing gets the row the footer would occupy.
-	showHelp bool
+	// showHelp shows the keys popover (`?`), overlaid on the current screen;
+	// helpScroll is how far its body is scrolled when it is taller than the window.
+	showHelp   bool
+	helpScroll int
 
 	// local file pane (toggled with `l`): a read-only view of the local
-	// directory rtr was launched from, shown split to the right of the remote list
+	// directory rtr was launched from, shown split beside the remote list — to
+	// its right, or to its left once `L` swaps them (localLeft).
 	localActive       bool
+	localLeft         bool
 	localCwd          string
 	localName         string // heads the local pane: this machine's short hostname
 	localEntries      []localEntry
@@ -587,7 +590,23 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		}
 	}
 
+	// The keys popover is modal: ↑/↓ scroll it, ? or esc (or q) closes it,
+	// ctrl+c still quits, and every other key is swallowed so nothing changes
+	// behind it.
+	if m.showHelp && ks != "ctrl+c" {
+		switch ks {
+		case "up", "k":
+			m.scrollHelp(-1)
+		case "down", "j":
+			m.scrollHelp(1)
+		case "?", "esc", "q", "enter":
+			m.showHelp = false
+		}
+		return m, nil, true
+	}
+
 	if ks == "ctrl+c" || (ks == "q" && !textMode) {
+		m.showHelp = false
 		if m.activeTransfers() > 0 {
 			m.confirmQuit = true
 			return m, nil, true
@@ -600,12 +619,25 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 	}
 
 	if ks == "?" {
-		m.showHelp = !m.showHelp
+		m.showHelp = true
+		m.helpScroll = 0
 		return m, nil, true
 	}
 
 	if ks == "l" && m.screen == screenBrowser {
 		return m.toggleLocal(), nil, true
+	}
+
+	if ks == "L" && m.screen == screenBrowser {
+		// Swap which side the local pane sits on. If it is closed, open it so the
+		// swap shows, but leave focus where it is.
+		m.localLeft = !m.localLeft
+		if !m.localActive {
+			focus := m.focus
+			m = m.toggleLocal()
+			m.focus = focus
+		}
+		return m, nil, true
 	}
 
 	if ks == "~" && m.screen == screenBrowser && m.localActive {
@@ -637,12 +669,17 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 }
 
 // focusCycle is the ordered set of panes tab (and shift+tab, in reverse)
-// rotates through, given what is currently visible: the remote list, the local
-// pane (when open), and the transfers panel (when any transfers exist).
+// rotates through, given what is currently visible: the remote list and the
+// local pane (when open) in their left-to-right order on screen, then the
+// transfers panel (when any transfers exist).
 func (m model) focusCycle() []focusArea {
 	cycle := []focusArea{focusFiles}
 	if m.screen == screenBrowser && m.localActive {
-		cycle = append(cycle, focusLocal)
+		if m.localLeft {
+			cycle = []focusArea{focusLocal, focusFiles}
+		} else {
+			cycle = append(cycle, focusLocal)
+		}
 	}
 	if len(m.transfers) > 0 {
 		cycle = append(cycle, focusTransfers)
@@ -679,6 +716,15 @@ func (m model) View() string {
 		v = m.viewForm()
 	case screenBrowser:
 		v = m.viewBrowser()
+	}
+	if m.showHelp {
+		// Short screens (bookmarks) are padded out to the window so the popover
+		// isn't clipped to the few lines they render.
+		lines := strings.Split(v, "\n")
+		for len(lines) < m.height {
+			lines = append(lines, "")
+		}
+		v = strings.Join(overlayCenter(lines, m.helpPopover(), max(m.width, 1)), "\n")
 	}
 	if m.confirmQuit {
 		lines := overlayCenter(strings.Split(v, "\n"), m.quitConfirmBox(), max(m.width, 1))

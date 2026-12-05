@@ -90,11 +90,7 @@ func (m model) viewBookmarks() string {
 	if panel := m.transfersView(); panel != "" {
 		fmt.Fprintf(&b, "%s\n%s\n", dividerLine(m.width), panel)
 	}
-	if m.showHelp {
-		fmt.Fprintf(&b, "\n%s", helpStyle.Render(m.footer(helpBookmarks)))
-	} else {
-		fmt.Fprintf(&b, "\n%s", helpStyle.Render(keysHint))
-	}
+	fmt.Fprintf(&b, "\n%s", helpStyle.Render(keysHint))
 	return b.String()
 }
 

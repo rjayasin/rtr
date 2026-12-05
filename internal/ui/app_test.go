@@ -1384,51 +1384,193 @@ func TestHandleEventRecordsStats(t *testing.T) {
 	}
 }
 
-// `?` toggles the keyboard-tips footer on any non-text screen; it starts hidden,
-// so the listing has the footer's row until the first `?`.
-func TestHelpToggle(t *testing.T) {
+// `?` opens the keys popover over the current screen, without taking rows from
+// the listing; it is modal, and ? or esc closes it.
+func TestHelpPopover(t *testing.T) {
 	m := testModel()
 	m.screen = screenBrowser
 	m.cwd = "/volume1"
+	m.entries = []sshx.Entry{{Name: "a.txt", Path: "/volume1/a.txt"}}
 
 	if m.showHelp {
 		t.Fatal("help should start hidden")
 	}
-	rowsWithoutHelp := m.visibleRows()
-	if strings.Contains(ansi.Strip(m.viewBrowser()), "q quit") {
-		t.Error("footer should not render while help is off")
+	rows := m.visibleRows()
+	if strings.Contains(ansi.Strip(m.View()), "swap remote and local panes") {
+		t.Error("keys should not render until ? is pressed")
 	}
-	// The hidden footer leaves the `?` toggle to a standalone line on the
-	// bookmarks screen only; the browser stays uncluttered.
+	// The bookmarks screen keeps a "? keys" hint; the browser stays uncluttered.
 	if strings.Contains(ansi.Strip(m.viewBrowser()), keysHint) {
 		t.Error("browser should not hint at ? (bookmarks screen only)")
 	}
 	if !strings.Contains(ansi.Strip(m.viewBookmarks()), keysHint) {
-		t.Error("bookmarks should hint at ? while help is off")
+		t.Error("bookmarks should hint at ?")
 	}
 
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
-	m = updated.(model)
+	m = press(m, "?")
 	if !m.showHelp {
-		t.Fatal("? should show the help footer")
+		t.Fatal("? should open the keys popover")
 	}
-	if !strings.Contains(ansi.Strip(m.viewBrowser()), "q quit") {
-		t.Error("footer should render while help is on")
+	v := ansi.Strip(m.View())
+	for _, want := range []string{"Keys", "swap remote and local panes", "download (remote) / upload (local)", "cancel highlighted", "? or esc to close"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("browser keys popover missing %q", want)
+		}
 	}
-	if strings.Contains(ansi.Strip(m.viewBookmarks()), keysHint) {
-		t.Error("the ? hint should give way to the footer it stands in for")
+	if got := m.visibleRows(); got != rows {
+		t.Errorf("visibleRows = %d, want %d (the popover overlays, it takes no rows)", got, rows)
 	}
-	if got := m.visibleRows(); got != rowsWithoutHelp-1 {
-		t.Errorf("visibleRows = %d, want %d (footer takes a row)", got, rowsWithoutHelp-1)
-	}
-	if !strings.Contains(ansi.Strip(m.viewBookmarks()), "enter connect") {
-		t.Error("bookmarks footer should honor the toggle too")
+	if lines := strings.Count(m.View(), "\n") + 1; lines > m.height {
+		t.Errorf("view is %d lines with the popover, taller than the %d-line window", lines, m.height)
 	}
 
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
-	m = updated.(model)
+	// Modal: other keys are swallowed rather than acting behind the popover.
+	m = press(m, "j")
+	m = press(m, ".")
+	if !m.showHelp || m.showHidden {
+		t.Errorf("keys should be swallowed while the popover is open (help=%v hidden=%v)", m.showHelp, m.showHidden)
+	}
+
+	m = press(m, "?")
 	if m.showHelp {
-		t.Error("second ? should hide the help footer again")
+		t.Error("second ? should close the popover")
+	}
+	m = press(m, "?")
+	m = press(m, "esc")
+	if m.showHelp {
+		t.Error("esc should close the popover")
+	}
+	if m.confirmDisconnect {
+		t.Error("esc that closes the popover should not also prompt to disconnect")
+	}
+
+	// The bookmarks screen lists its own keys, padded out so the box isn't
+	// clipped to the few lines that screen renders.
+	m.screen = screenBookmarks
+	m = press(m, "?")
+	v = ansi.Strip(m.View())
+	for _, want := range []string{"connect", "delete", "? or esc to close"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("bookmarks keys popover missing %q", want)
+		}
+	}
+	if strings.Contains(v, "swap remote and local panes") {
+		t.Error("bookmarks popover should not list browser keys")
+	}
+}
+
+// When the keys popover is taller than the window, ↑/↓ scroll its body within
+// bounds and the box stays inside the window; toggles read "toggle …".
+func TestHelpPopoverScrolls(t *testing.T) {
+	m := testModel()
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 20}) // one column, too tall to fit
+	m = u.(model)
+	m.screen = screenBrowser
+	m.cwd = "/volume1"
+
+	m = press(m, "?")
+	maxScroll := m.helpMaxScroll()
+	if maxScroll == 0 {
+		t.Fatal("the keys list should overflow a 20-line window")
+	}
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "↓ more") || strings.Contains(v, "quit") {
+		t.Errorf("top of the list should show, with a hint that more is below:\n%s", v)
+	}
+	if lines := strings.Count(m.View(), "\n") + 1; lines > m.height {
+		t.Errorf("view is %d lines, taller than the %d-line window", lines, m.height)
+	}
+
+	m = press(m, "k")
+	if m.helpScroll != 0 {
+		t.Errorf("↑ at the top should stay put, scroll = %d", m.helpScroll)
+	}
+	for i := 0; i < maxScroll+5; i++ {
+		updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = updated.(model)
+	}
+	if m.helpScroll != maxScroll {
+		t.Errorf("↓ should stop at the end, scroll = %d, want %d", m.helpScroll, maxScroll)
+	}
+	v = ansi.Strip(m.View())
+	if !strings.Contains(v, "quit") || !strings.Contains(v, "↑ more") {
+		t.Errorf("bottom of the list should show, with a hint that more is above:\n%s", v)
+	}
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if got := updated.(model).helpScroll; got != maxScroll-1 {
+		t.Errorf("↑ should scroll back one line, scroll = %d, want %d", got, maxScroll-1)
+	}
+
+	// Reopening starts from the top again.
+	m = press(m, "?")
+	m = press(m, "?")
+	if m.helpScroll != 0 {
+		t.Errorf("reopened popover should start at the top, scroll = %d", m.helpScroll)
+	}
+
+	// Toggles say what the key does, not their current state.
+	u, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	v = ansi.Strip(u.(model).View())
+	for _, want := range []string{"toggle hidden files", "toggle local pane", "toggle compare", "toggle keys"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("keys popover missing %q", want)
+		}
+	}
+	if strings.Contains(v, " on ") || strings.Contains(v, " off ") {
+		t.Error("toggles should not show on/off state")
+	}
+}
+
+// press sends one key to the model: "esc", or a single printable rune.
+func press(m model, key string) model {
+	msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	if key == "esc" {
+		msg = tea.KeyMsg{Type: tea.KeyEsc}
+	}
+	updated, _ := m.Update(msg)
+	return updated.(model)
+}
+
+// L swaps the panes so local sits on the left, and tab follows the new order;
+// pressing it with the local pane closed opens it without moving focus.
+func TestSwapPanes(t *testing.T) {
+	m := testModel()
+	m.screen = screenBrowser
+	m.cwd = "/volume1"
+	m.entries = []sshx.Entry{{Name: "remote-only.txt", Path: "/volume1/remote-only.txt"}}
+	m.startDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(m.startDir, "local-only.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m = press(m, "L")
+	if !m.localActive || !m.localLeft {
+		t.Fatalf("L should open the local pane on the left (active=%v left=%v)", m.localActive, m.localLeft)
+	}
+	if m.focus != focusFiles {
+		t.Errorf("L should leave focus on the remote list, got %v", m.focus)
+	}
+	order := func() (local, remote int) {
+		v := ansi.Strip(m.viewBrowser())
+		line := strings.Split(v, "\n")[2] // first listing row, below both headers
+		return strings.Index(line, "local-only.txt"), strings.Index(line, "remote-only.txt")
+	}
+	if l, r := order(); l < 0 || r < 0 || l > r {
+		t.Errorf("local should render left of remote (local at %d, remote at %d)", l, r)
+	}
+	if got := m.focusCycle(); len(got) < 2 || got[0] != focusLocal || got[1] != focusFiles {
+		t.Errorf("tab order should follow the screen, local then remote; got %v", got)
+	}
+
+	m = press(m, "L")
+	if m.localLeft {
+		t.Error("second L should swap back")
+	}
+	if l, r := order(); l < 0 || r < 0 || r > l {
+		t.Errorf("remote should render left of local again (local at %d, remote at %d)", l, r)
+	}
+	if got := m.focusCycle(); got[0] != focusFiles {
+		t.Errorf("tab order should start at remote again; got %v", got)
 	}
 }
 

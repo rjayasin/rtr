@@ -552,20 +552,16 @@ func (m *model) clampScroll() {
 
 func (m model) visibleRows() int {
 	// chrome: breadcrumb + blank = 2 lines, plus the status row when it has
-	// something to say and the shortcut footer when it is visible (`?` toggles
-	// it). When there are transfers, add the divider plus the panel.
+	// something to say. When there are transfers, add the divider plus the panel.
 	chrome := 2
 	if m.statusText() != "" {
-		chrome++
-	}
-	if m.showHelp {
 		chrome++
 	}
 	if len(m.transfers) > 0 {
 		chrome += 1 + m.transfersHeight() // divider + panel
 	}
 	if m.searchActive || m.localSearchActive {
-		chrome++ // the active search field sits above the footer
+		chrome++ // the active search field sits at the bottom
 	}
 	r := m.height - chrome
 	if r < 3 {
@@ -657,22 +653,12 @@ func (m model) viewBrowser() string {
 		lines = append(lines, strings.Split(panel, "\n")...)
 	}
 	// The active search field (remote or local — only one can be typing at a
-	// time) sits just above the shortcut footer. Accepted-but-inactive filters
-	// are shown as a suffix on each pane's breadcrumb instead.
+	// time) sits at the bottom. Accepted-but-inactive filters are shown as a
+	// suffix on each pane's breadcrumb instead.
 	if m.searchActive {
 		lines = append(lines, m.searchInput.View())
 	} else if m.localSearchActive {
 		lines = append(lines, m.localSearchInput.View())
-	}
-	if m.showHelp {
-		browserHelp := fmt.Sprintf(
-			"↑/↓ move • → open • ← up • x/space select • / search • l local • enter download • t/n/s sort:%s%s • a all • c clear • r refresh • esc back",
-			m.sortMode, m.hiddenHint())
-		help := m.footer(browserHelp)
-		if m.searchActive || m.localSearchActive {
-			help = "type to filter • enter accept • esc clear"
-		}
-		lines = append(lines, helpStyle.Render(help))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -714,44 +700,4 @@ func dividerLine(w int) string {
 		w = 1
 	}
 	return dimStyle.Render(strings.Repeat("─", w))
-}
-
-// footer renders the help line: the transfers-panel keys when that pane is
-// focused, otherwise the given screen help plus a hint to reach the panel.
-func (m model) footer(baseHelp string) string {
-	switch m.focus {
-	case focusTransfers:
-		return "↑/↓ select • c cancel • x clear done • tab/esc files • q quit"
-	case focusLocal:
-		return fmt.Sprintf("↑/↓ move • → open • ← up • enter upload • / search • t/n/s sort:%s%s%s • r refresh • l/esc close • tab remote • q quit", m.localSort, m.hiddenHint(), m.compareHint())
-	}
-	switch {
-	case m.localActive && len(m.transfers) > 0:
-		return baseHelp + m.compareHint() + " • tab panes • q quit"
-	case m.localActive:
-		return baseHelp + m.compareHint() + " • tab local • q quit"
-	case len(m.transfers) > 0:
-		return baseHelp + " • tab transfers • q quit"
-	}
-	return baseHelp + " • q quit"
-}
-
-// compareHint shows the ~ comparison toggle and its state, only while the local
-// pane is open (when comparison is available).
-func (m model) compareHint() string {
-	if !m.localActive {
-		return ""
-	}
-	if m.compareMode {
-		return " • ~ compare:on"
-	}
-	return " • ~ compare"
-}
-
-// hiddenHint shows the `.` dot-file toggle and its state.
-func (m model) hiddenHint() string {
-	if m.showHidden {
-		return " • . hidden:on"
-	}
-	return " • . hidden"
 }

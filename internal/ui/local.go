@@ -340,8 +340,9 @@ func (m model) localListLines(rows, width int, common map[string]bool) []string 
 }
 
 // browserColumns renders the remote and local listings side by side, separated
-// by a vertical divider. Each column carries its own breadcrumb header, so the
-// combined block is the same height as the single-pane body (rows + 2).
+// by a vertical divider: remote on the left, unless `L` has swapped local there.
+// Each column carries its own breadcrumb header, so the combined block is the
+// same height as the single-pane body (rows + 2).
 func (m model) browserColumns(common map[string]bool) []string {
 	rows := m.visibleRows()
 	const sep = " │ "
@@ -356,8 +357,14 @@ func (m model) browserColumns(common map[string]bool) []string {
 
 	remoteHead := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+m.cwd) + searchSuffix(m.searchActive, m.searchInput.Value())
 	localHead := m.sectionLabel(focusLocal, m.localName) + dimStyle.Render(" "+m.localCwd) + searchSuffix(m.localSearchActive, m.localSearchInput.Value())
-	left := append([]string{remoteHead, ""}, m.listLines(rows, lw, common)...)
-	right := append([]string{localHead, ""}, m.localListLines(rows, rw, common)...)
+	var left, right []string
+	if m.localLeft {
+		left = append([]string{localHead, ""}, m.localListLines(rows, lw, common)...)
+		right = append([]string{remoteHead, ""}, m.listLines(rows, rw, common)...)
+	} else {
+		left = append([]string{remoteHead, ""}, m.listLines(rows, lw, common)...)
+		right = append([]string{localHead, ""}, m.localListLines(rows, rw, common)...)
+	}
 
 	out := make([]string, len(left))
 	for i := range left {
