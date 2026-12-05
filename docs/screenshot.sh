@@ -59,14 +59,9 @@ cat >"$work/page.html" <<EOF
   html, body { margin: 0; width: ${pw}px; height: ${ph}px; overflow: hidden; }
   body {
     display: grid; place-items: center;
-    background:
-      radial-gradient(ellipse at 12% 18%, #7c5cff 0, transparent 55%),
-      radial-gradient(ellipse at 88% 12%, #ee6ff8 0, transparent 50%),
-      radial-gradient(ellipse at 85% 92%, #3ec5ff 0, transparent 55%),
-      radial-gradient(ellipse at 8% 95%, #5a56e0 0, transparent 50%),
-      linear-gradient(135deg, #2a1459, #182a6e);
+    background: linear-gradient(180deg, #2563d9 0%, #4b9af0 55%, #8cc8ff 100%);
   }
-  img { display: block; filter: drop-shadow(0 18px 36px rgba(8, 6, 30, 0.55)); }
+  img { display: block; filter: drop-shadow(0 18px 36px rgba(12, 28, 60, 0.45)); }
 </style>
 <img src="window.svg" width="$w" height="$h">
 EOF
