@@ -91,3 +91,25 @@ func TestBuildArgsRemotePathVerbatim(t *testing.T) {
 		t.Errorf("expected verbatim remote path in %q", got)
 	}
 }
+
+// Partial files must go to PartialDir, never over an existing file, unless the
+// user's own flags say where they go or write in place.
+func TestBuildArgsPartialDir(t *testing.T) {
+	for _, tc := range []struct {
+		flags string
+		want  bool
+	}{
+		{"-a --partial", true},
+		{"-avP", true},
+		{"-a", false},
+		{"-a --partial --no-partial", false},
+		{"-a --partial --partial-dir=.mine", false},
+		{"-a --partial --inplace", false},
+		{"-aP --append-verify", false},
+	} {
+		args := BuildArgs(Job{Cfg: config.RsyncConfig{Flags: strings.Fields(tc.flags)}})
+		if got := strings.Contains(strings.Join(args, " "), "--partial-dir="+PartialDir); got != tc.want {
+			t.Errorf("%s: partial dir added = %v, want %v", tc.flags, got, tc.want)
+		}
+	}
+}

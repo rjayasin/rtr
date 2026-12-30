@@ -5,6 +5,7 @@ package transfer
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/rjayasin/rtr/internal/config"
@@ -66,6 +67,32 @@ func remoteSpec(b config.Bookmark, p string) string {
 	return host + ":" + p
 }
 
+// PartialDir is where rsync keeps an interrupted file, relative to that file's
+// destination directory. Plain --partial would instead leave it under the real
+// name, replacing an existing complete file with a truncated one. rsync resumes
+// from this directory and removes it once the file completes.
+const PartialDir = ".rtr-partial"
+
+// usePartialDir reports whether args keep partial files without saying where.
+// --inplace and --append write to the real file and reject --partial-dir.
+func usePartialDir(args []string) bool {
+	partial := false
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--partial-dir"), a == "--inplace", strings.HasPrefix(a, "--append"):
+			return false
+		case a == "--partial", shortFlags.MatchString(a) && strings.Contains(a, "P"):
+			partial = true
+		case a == "--no-partial":
+			partial = false
+		}
+	}
+	return partial
+}
+
+// shortFlags matches bundled one-letter options such as "-avP".
+var shortFlags = regexp.MustCompile(`^-[A-Za-z]+$`)
+
 // BuildArgs assembles the full rsync argument vector (excluding the binary name).
 // Base flags come from config; rtr always appends --info=progress2 (machine
 // readable overall progress) and --no-inc-recursive (so rsync sizes the whole
@@ -83,6 +110,9 @@ func BuildArgs(j Job) []string {
 	// them, so spaces and special characters need no quoting. rtr execs rsync
 	// directly (no local shell), so the source paths below are passed verbatim.
 	args = append(args, "--info=progress2", "--no-inc-recursive", "-s")
+	if usePartialDir(append(append([]string{}, flags...), j.Cfg.ExtraArgs...)) {
+		args = append(args, "--partial-dir="+PartialDir)
+	}
 	args = append(args, j.Cfg.ExtraArgs...)
 
 	if t := sshTransport(j.Bookmark); t != "" {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -167,19 +168,38 @@ func (c *Config) Save() error {
 	return os.Rename(tmp, c.path) // atomic replace
 }
 
-// Upsert inserts a new bookmark or replaces the one at index i (i < 0 to add).
-func (c *Config) Upsert(i int, b Bookmark) {
-	if i < 0 || i >= len(c.Bookmarks) {
-		c.Bookmarks = append(c.Bookmarks, b)
-		return
+// SetBookmark replaces old with b, or adds b if old is not there, and saves.
+func (c *Config) SetBookmark(old, b Bookmark) error {
+	if err := c.reload(); err != nil {
+		return err
 	}
-	c.Bookmarks[i] = b
+	if i := slices.Index(c.Bookmarks, old); i >= 0 {
+		c.Bookmarks[i] = b
+	} else {
+		c.Bookmarks = append(c.Bookmarks, b)
+	}
+	return c.Save()
 }
 
-// Remove deletes the bookmark at index i if in range.
-func (c *Config) Remove(i int) {
-	if i < 0 || i >= len(c.Bookmarks) {
-		return
+// RemoveBookmark deletes b and saves.
+func (c *Config) RemoveBookmark(b Bookmark) error {
+	if err := c.reload(); err != nil {
+		return err
 	}
-	c.Bookmarks = append(c.Bookmarks[:i], c.Bookmarks[i+1:]...)
+	c.Bookmarks = slices.DeleteFunc(c.Bookmarks, func(x Bookmark) bool { return x == b })
+	return c.Save()
+}
+
+// reload picks up changes made to the file since it was read, by another rtr
+// window or a text editor, so that saving does not undo them.
+func (c *Config) reload() error {
+	if c.path == "" {
+		return nil // never saved
+	}
+	cur, err := Load(c.path)
+	if err != nil {
+		return err
+	}
+	*c = *cur
+	return nil
 }

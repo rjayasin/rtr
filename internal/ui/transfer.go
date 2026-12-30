@@ -54,10 +54,9 @@ type xfer struct {
 	pctBytes    int64
 	bytesPerPct float64
 
-	// partial-file cleanup, applied only when the user cancels: top-level
-	// destination entries this job newly created, plus rsync temp-file globs.
+	// top-level destination entries this job newly created, deleted only when
+	// the user cancels.
 	cleanupRemove []string
-	cleanupGlobs  []string
 }
 
 // newXferKey mints a persistent transfer ID; it names the log file and links
@@ -66,16 +65,16 @@ func newXferKey() string {
 	return fmt.Sprintf("%d-%04x", time.Now().UnixNano(), rand.IntN(1<<16))
 }
 
-// kill stops the detached rsync process group, if one is known. It covers both
+// stop ends the detached rsync process group, if one is known. It covers both
 // a live handle and the pre-startedMsg window where only the pid (from a
 // previous run's journal) is known.
-func (x *xfer) kill() {
+func (x *xfer) stop() {
 	if x.handle != nil {
-		_ = x.handle.Kill()
+		x.handle.Stop()
 		return
 	}
 	if x.pid > 0 {
-		_ = (&transfer.Handle{PID: x.pid}).Kill()
+		(&transfer.Handle{PID: x.pid}).Stop()
 	}
 }
 
@@ -100,10 +99,12 @@ func (m model) activeTransfers() int {
 
 // persistTransfers writes the still-running transfers to the resume file so
 // rtr can re-attach to (or, if the process died, restart) them on the next
-// launch, and clears it when none remain.
+// launch. Transfers started by other rtr windows are left alone.
 func (m model) persistTransfers() {
+	var owned []string
 	var pend []config.PendingTransfer
 	for _, x := range m.transfers {
+		owned = append(owned, x.key)
 		if x.done || x.cancelled {
 			continue
 		}
@@ -117,10 +118,9 @@ func (m model) persistTransfers() {
 			LogPath:       x.logPath,
 			StartedAt:     x.startedAt,
 			CleanupRemove: x.cleanupRemove,
-			CleanupGlobs:  x.cleanupGlobs,
 		})
 	}
-	_ = config.SavePendingTransfers(m.transfersPath, pend)
+	_ = config.UpdatePendingTransfers(m.transfersPath, owned, pend)
 }
 
 func (m model) findXfer(id int) *xfer {
@@ -182,13 +182,18 @@ func (m model) handleEvent(id int, ev transfer.Event) (tea.Model, tea.Cmd) {
 		}
 		x.done = true
 		x.finishedAt = time.Now()
+		if _, at, ok := transfer.ExitStatus(x.logPath); ok {
+			x.finishedAt = at // may have ended while rtr was closed
+		}
 		x.err = ev.Err
 		if ev.Err == nil {
 			x.pct = 100
 		}
 		x.handle = nil
 		if x.logPath != "" {
-			os.Remove(x.logPath) // the log has no further use once the transfer ends
+			// Neither file has any further use once the transfer ends.
+			os.Remove(x.logPath)
+			os.Remove(transfer.ExitPath(x.logPath))
 		}
 		// The process has now exited, so it is safe to remove the partial files it
 		// left behind. A download's partials are local and cleaned immediately; an
@@ -207,7 +212,7 @@ func (m model) handleEvent(id int, ev transfer.Event) (tea.Model, tea.Cmd) {
 		// download, the remote listing for an upload.
 		if x.upload {
 			if x.err == nil && m.session != nil && path.Clean(x.dest) == path.Clean(m.cwd) {
-				return m, listCmd(m.session, m.cwd)
+				return m, refreshCmd(m.session, m.cwd)
 			}
 			return m, cleanup
 		}
@@ -277,67 +282,68 @@ func rearmCmd(id int, x *xfer) tea.Cmd {
 	return waitEvCmd(id, x.handle.Events)
 }
 
-// globEscaper makes a path match only itself inside a glob pattern.
-var globEscaper = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
-
-// computeCleanup builds the list of targets to delete if a transfer is
-// cancelled — the top-level destination entries that did not already exist (so a
-// pre-existing file is never destroyed) — plus rsync's temp-file glob for each
-// source. base extracts a source's final element, join builds a destination
-// path, and absent reports whether a target is confirmed not to exist yet; these
-// differ between the local (download) and remote-over-SFTP (upload) cases.
-func computeCleanup(dest string, sources []string, base func(string) string, join func(...string) string, absent func(string) bool, glob func(string) ([]string, error)) (remove, globs []string) {
+// computeCleanup lists what to delete if a transfer is cancelled: the top-level
+// destination entries that did not already exist, so a pre-existing file is
+// never destroyed. base extracts a source's final element, join builds a
+// destination path, and absent reports whether a target is confirmed not to
+// exist yet; these differ between the local (download) and remote-over-SFTP
+// (upload) cases.
+func computeCleanup(dest string, sources []string, base func(string) string, join func(...string) string, absent func(string) bool) (remove []string) {
 	for _, s := range sources {
-		b := base(s)
-		target := join(dest, b)
-		if absent(target) {
+		if target := join(dest, base(s)); absent(target) {
 			remove = append(remove, target)
 		}
-		// A file that already matches (say ".b.backup") isn't rsync's; leaving a
-		// temp file behind beats deleting it, so drop the glob.
-		g := globEscaper.Replace(join(dest, "."+b)) + ".??????"
-		if matches, err := glob(g); err == nil && len(matches) == 0 {
-			globs = append(globs, g)
-		}
 	}
-	return remove, globs
+	return remove
 }
 
 // cleanupTargets computes what to delete if a download is cancelled. Sources are
 // remote paths landing in the local dest, so existence is checked on the local
 // filesystem.
-func cleanupTargets(dest string, sources []string) (remove, globs []string) {
+func cleanupTargets(dest string, sources []string) []string {
 	return computeCleanup(dest, sources, path.Base, filepath.Join, func(p string) bool {
 		_, err := os.Lstat(p)
 		return errors.Is(err, os.ErrNotExist)
-	}, filepath.Glob)
+	})
 }
 
-// cleanupPartial removes the partial files left by a cancelled transfer.
+// cleanupPartial removes what a cancelled download left behind: the entries it
+// created, and the interrupted files rsync kept in transfer.PartialDir. rsync
+// removes its own temp files when it is stopped.
 func cleanupPartial(x *xfer) {
 	for _, p := range x.cleanupRemove {
 		os.RemoveAll(p)
 	}
-	for _, g := range x.cleanupGlobs {
-		matches, _ := filepath.Glob(g)
-		for _, mt := range matches {
-			os.Remove(mt)
-		}
+	dir := filepath.Join(x.dest, transfer.PartialDir)
+	for _, s := range x.sources {
+		b := path.Base(s)
+		os.Remove(filepath.Join(dir, b))
+		// Inside a directory that already existed, each subdirectory has its own.
+		filepath.WalkDir(filepath.Join(x.dest, b), func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() && d.Name() == transfer.PartialDir {
+				os.RemoveAll(p)
+				return filepath.SkipDir
+			}
+			return nil
+		})
 	}
+	os.Remove(dir) // only succeeds once empty
 }
 
-// remoteCleanupTargets is cleanupTargets for an upload: it computes the remote
-// entries to delete if the upload is cancelled — the top-level destination
-// entries that did not already exist (so a pre-existing remote file is never
-// destroyed), plus rsync's temp-file glob for each source. Existence is checked
-// up front, while the session is known-good; a target whose Lstat fails for any
+// remoteCleanupTargets is cleanupTargets for an upload. Existence is checked up
+// front, while the session is known-good; a target whose Lstat fails for any
 // reason other than "not found" is left alone, never queued for deletion.
-func remoteCleanupTargets(s *sshx.Session, dest string, sources []string) (remove, globs []string) {
+func remoteCleanupTargets(s *sshx.Session, dest string, sources []string) []string {
 	return computeCleanup(dest, sources, filepath.Base, path.Join, func(p string) bool {
 		_, err := s.Lstat(p)
 		return errors.Is(err, os.ErrNotExist)
-	}, s.Glob)
+	})
 }
+
+// remoteExitWait gives the remote rsync time to notice the lost connection and
+// put its partial file away, so cleanup doesn't run before there is anything to
+// clean.
+const remoteExitWait = time.Second
 
 // remoteCleanupCmd removes, in the background over SFTP, the partial files a
 // cancelled upload left on the remote. It runs only when the current session is
@@ -349,22 +355,21 @@ func (m model) remoteCleanupCmd(x *xfer) tea.Cmd {
 	if s == nil || s.Bookmark != x.bookmark {
 		return nil
 	}
+	dest := x.dest
 	remove := append([]string(nil), x.cleanupRemove...)
-	globs := append([]string(nil), x.cleanupGlobs...)
-	if len(remove) == 0 && len(globs) == 0 {
-		return nil
-	}
+	sources := append([]string(nil), x.sources...)
 	return func() tea.Msg {
-		for _, g := range globs {
-			if matches, err := s.Glob(g); err == nil {
-				for _, mt := range matches {
-					s.RemoveAll(mt)
-				}
-			}
-		}
+		time.Sleep(remoteExitWait)
 		for _, p := range remove {
 			s.RemoveAll(p)
 		}
+		dir := path.Join(dest, transfer.PartialDir)
+		for _, src := range sources {
+			b := filepath.Base(src)
+			s.Remove(path.Join(dir, b))
+			s.RemoveDirsNamed(path.Join(dest, b), transfer.PartialDir)
+		}
+		s.Remove(dir) // only succeeds once empty
 		return nil
 	}
 }
