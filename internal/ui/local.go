@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,9 +59,13 @@ func (m model) toggleLocal() model {
 func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "esc":
-		// A live filter is cleared first; a second esc closes the pane.
+		// One state at a time: a live filter, the selection, then the pane.
 		if m.localSearchInput.Value() != "" {
 			m.clearLocalSearch()
+			return m, nil
+		}
+		if len(m.localSelected) > 0 {
+			m.localSelected = map[string]bool{}
 			return m, nil
 		}
 		m.localActive = false
@@ -82,7 +87,19 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "right":
 		if e, ok := m.currentLocal(); ok && e.isDir {
 			m.enterLocalDir(filepath.Join(m.localCwd, e.name))
+		} else if ok {
+			toggle(m.localSelected, filepath.Join(m.localCwd, e.name)) // as in the remote pane
 		}
+	case "x", " ":
+		if e, ok := m.currentLocal(); ok {
+			toggle(m.localSelected, filepath.Join(m.localCwd, e.name))
+		}
+	case "a":
+		for _, e := range m.filteredLocalEntries() {
+			m.localSelected[filepath.Join(m.localCwd, e.name)] = true
+		}
+	case "c":
+		m.localSelected = map[string]bool{}
 	case "left", "h", "backspace":
 		if parent := filepath.Dir(m.localCwd); parent != m.localCwd {
 			m.enterLocalDir(parent)
@@ -120,14 +137,13 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loadLocal()
 	case "enter":
 		// Mirror of the remote pane's download: open the destination popover for
-		// the file/directory under the cursor, prefilled with the remote dir, and
+		// the selection (or the entry under the cursor), prefilled with the remote dir, and
 		// queue a background upload on confirm. Requires an active connection.
-		e, ok := m.currentLocal()
-		if !ok || m.session == nil {
+		sources := m.localSelectionOrCurrent()
+		if len(sources) == 0 || m.session == nil {
 			return m, nil
 		}
-		src := filepath.Join(m.localCwd, e.name)
-		m.pendingSources = []string{src}
+		m.pendingSources = sources
 		m.pendingSize = 0
 		m.sizeReqID++
 		m.sizeLoading = true
@@ -142,6 +158,31 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.clampLocalScroll()
 	return m, nil
+}
+
+// localSelectionOrCurrent returns checked paths, or the cursor's path if none
+// are checked.
+func (m model) localSelectionOrCurrent() []string {
+	paths := make([]string, len(m.localEntries))
+	for i, e := range m.localEntries {
+		paths[i] = filepath.Join(m.localCwd, e.name)
+	}
+	out := checkedPaths(paths, m.localSelected)
+	if len(out) == 0 {
+		if e, ok := m.currentLocal(); ok {
+			out = append(out, filepath.Join(m.localCwd, e.name))
+		}
+	}
+	return out
+}
+
+// pruneLocalSelection unchecks entries that no longer exist.
+func (m *model) pruneLocalSelection() {
+	for p := range m.localSelected {
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			delete(m.localSelected, p)
+		}
+	}
 }
 
 // defaultDest is the directory a new download is pre-filled with: the directory
@@ -166,6 +207,7 @@ func (m *model) loadLocal() {
 	entries, err := readLocalDir(m.localCwd)
 	m.localEntries = entries
 	m.localErr = err
+	m.pruneLocalSelection()
 	sortLocalEntries(m.localEntries, m.localSort)
 	m.clearLocalSearch()
 	m.localCursor, m.localOffset = 0, 0
@@ -223,6 +265,7 @@ func (m *model) reloadLocal() {
 	entries, err := readLocalDir(m.localCwd)
 	m.localEntries = entries
 	m.localErr = err
+	m.pruneLocalSelection()
 	sortLocalEntries(m.localEntries, m.localSort)
 	if n := len(m.displayedLocalEntries()); m.localCursor >= n {
 		m.localCursor = n - 1
@@ -278,7 +321,7 @@ func (m *model) clampLocalScroll() {
 }
 
 // readLocalDir lists a local directory (unsorted; the caller applies the chosen
-// sort mode).
+// sort mode). Symlinks are described by what they point to, as in the remote pane.
 func readLocalDir(dir string) ([]localEntry, error) {
 	des, err := os.ReadDir(dir)
 	if err != nil {
@@ -288,11 +331,19 @@ func readLocalDir(dir string) ([]localEntry, error) {
 	for _, de := range des {
 		var size int64
 		var mod time.Time
-		if info, err := de.Info(); err == nil {
+		isDir := de.IsDir()
+		info, err := de.Info()
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if target, err := os.Stat(filepath.Join(dir, de.Name())); err == nil {
+				info = target
+				isDir = target.IsDir()
+			}
+		}
+		if err == nil {
 			size = info.Size()
 			mod = info.ModTime()
 		}
-		out = append(out, localEntry{name: de.Name(), isDir: de.IsDir(), size: size, modTime: mod})
+		out = append(out, localEntry{name: de.Name(), isDir: isDir, size: size, modTime: mod})
 	}
 	return out, nil
 }
@@ -308,7 +359,7 @@ func sortLocalEntries(entries []localEntry, mode sortMode) {
 }
 
 // localListLines renders exactly rows lines of the local listing (padded with
-// blanks), mirroring the remote listLines layout minus the selection column.
+// blanks), mirroring the remote listLines layout.
 func (m model) localListLines(rows, width int, common map[string]bool) []string {
 	entries := m.displayedLocalEntriesWith(common)
 	out := make([]string, 0, rows)
@@ -330,6 +381,9 @@ func (m model) localListLines(rows, width int, common map[string]bool) []string 
 		marker := "  "
 		if cursorRow {
 			marker = cursorStyle.Render("➤ ")
+		}
+		if len(m.localSelected) > 0 {
+			marker += checkCell(m.localSelected[filepath.Join(m.localCwd, e.name)], e.isDir, cursorRow)
 		}
 		out = append(out, listRow(width, marker,
 			nameCell(e.name, e.isDir, common[e.name], cursorRow),

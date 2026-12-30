@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -40,7 +41,8 @@ type xfer struct {
 	rate       string
 	eta        string
 	bytes      int64  // total bytes transferred, from the latest progress sample
-	last       string // last raw output line, used for error context
+	last       string // last output line that is not from rsync itself, used for error context
+	problem    string // first error rsync itself reported
 	done       bool
 	cancelled  bool // user-cancelled (shown distinctly from a real error)
 	respawned  bool // one-shot guard: a re-attached process that died was respawned
@@ -225,10 +227,52 @@ func (m model) handleEvent(id int, ev transfer.Event) (tea.Model, tea.Cmd) {
 		return m, rearmCmd(id, x)
 	default:
 		if ev.Line != "" {
-			x.last = ev.Line
+			x.noteLine(ev.Line)
 		}
 		return m, rearmCmd(id, x)
 	}
+}
+
+// noteLine keeps the output that explains a failure: the first error rsync
+// itself reports, such as `rsync: [sender] link_stat "/a" failed: ...`, or else
+// the last line of anything else, such as ssh's. rsync ends with lines that only
+// sum up the kind of failure.
+func (x *xfer) noteLine(line string) {
+	switch {
+	case strings.HasPrefix(line, "rsync error:"), strings.Contains(line, "connection unexpectedly closed"):
+	case strings.HasPrefix(line, "rsync: "):
+		if x.problem == "" {
+			x.problem = strings.TrimPrefix(line, "rsync: ")
+		}
+	default:
+		x.last = line
+	}
+}
+
+// failure says why the transfer failed.
+func (x *xfer) failure() string {
+	return util.Printable(cmp.Or(x.problem, x.last, x.err.Error()))
+}
+
+// canRetry reports whether the highlighted transfer has failed.
+func (m model) canRetry() bool {
+	if m.focus != focusTransfers || m.xferCursor >= len(m.transfers) {
+		return false
+	}
+	x := m.transfers[m.xferCursor]
+	return x.done && x.err != nil && !x.cancelled
+}
+
+// retry starts a failed transfer again. rsync skips what already arrived and
+// resumes from its partial file.
+func (m *model) retry(x *xfer) tea.Cmd {
+	*x = xfer{
+		id: x.id, key: x.key, label: x.label, logPath: x.logPath,
+		dest: x.dest, upload: x.upload, bookmark: x.bookmark, sources: x.sources,
+		cleanupRemove: x.cleanupRemove,
+	}
+	m.persistTransfers()
+	return startCmd(x.id, x.job(m.cfg.Rsync), x.logPath)
 }
 
 // sizeScale converts the destination popover's measured source size into a
@@ -473,11 +517,13 @@ func (m model) transfersView() string {
 		case x.cancelled:
 			right = errStyle.Render("✗") + " " + dimStyle.Render("cancelled")
 		case x.done && x.err != nil:
-			detail := x.err.Error()
-			if x.last != "" {
-				detail = x.last
+			hint := ""
+			if marker != "  " {
+				hint = " • r retry"
 			}
-			right = errStyle.Render("✗") + " " + dimStyle.Render(ansi.Truncate(util.Printable(detail), 44, "…"))
+			// The cause is often at the end, after a path, so shorten the middle.
+			room := m.width - ansi.StringWidth(marker+dir+name+" ✗ "+hint)
+			right = errStyle.Render("✗") + " " + dimStyle.Render(truncateMiddle(x.failure(), max(room, 1))+hint)
 		case x.done:
 			right = okStyle.Render("✓") + " " + dimStyle.Render("→ "+util.Printable(x.dest)+x.doneStats())
 		default:
@@ -516,11 +562,20 @@ func (m model) disconnectConfirmBox() string {
 	if m.session != nil {
 		host = util.Printable(m.session.Bookmark.Label())
 	}
-	buttons := choiceButton("Yes", m.disconnectChoice == 0) +
-		"     " + choiceButton("No", m.disconnectChoice == 1)
+	return m.yesNoBox("Disconnect", "Disconnect from "+host+"?")
+}
+
+// deleteConfirmBox renders the "delete bookmark?" prompt.
+func (m model) deleteConfirmBox() string {
+	return m.yesNoBox("Delete bookmark", "Delete "+util.Printable(m.cfg.Bookmarks[m.bmCursor].Label())+"?")
+}
+
+func (m model) yesNoBox(title, question string) string {
+	buttons := choiceButton("Yes", m.confirmChoice == 0) +
+		"     " + choiceButton("No", m.confirmChoice == 1)
 	inner := strings.Join([]string{
-		okStyle.Render("Disconnect"),
-		"Disconnect from " + host + "?",
+		okStyle.Render(title),
+		question,
 		"",
 		buttons,
 	}, "\n")

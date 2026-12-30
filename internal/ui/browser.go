@@ -163,7 +163,7 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Confirm before leaving the browser. Downloads keep running either way
 		// (they show on the bookmarks screen and resume on the next launch).
 		m.confirmDisconnect = true
-		m.disconnectChoice = 1 // default to No
+		m.confirmChoice = 1 // default to No
 		return m, nil
 	case "/":
 		// Open the search field, keeping any existing query so it can be edited.
@@ -186,7 +186,7 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		// On a file, → toggles selection for convenience.
 		if e, ok := m.current(); ok {
-			m.toggle(e.Path)
+			toggle(m.selected, e.Path)
 		}
 	case "left", "h", "backspace":
 		parent := path.Dir(m.cwd)
@@ -196,7 +196,7 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "x", " ":
 		if e, ok := m.current(); ok {
-			m.toggle(e.Path)
+			toggle(m.selected, e.Path)
 		}
 	case "a":
 		for _, e := range m.filteredEntries() {
@@ -290,6 +290,11 @@ func (m model) updateTransferFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			x.cancelled = true
 			m.persistTransfers()
 			return m, dropXferCmd(x.id)
+		}
+	case "r":
+		if m.canRetry() {
+			cmd := m.retry(m.transfers[m.xferCursor])
+			return m, cmd
 		}
 	case "x":
 		m.clearFinished()
@@ -433,6 +438,7 @@ func (m model) startUpload() (tea.Model, tea.Cmd) {
 	m.destActive = false
 	m.destUpload = false
 	m.destInput.Blur()
+	m.localSelected = map[string]bool{} // ready for the next selection
 	m.err = nil
 	m.persistTransfers()
 	return m, startCmd(id, job, logPath)
@@ -489,11 +495,12 @@ func transferLabel(sources []string) string {
 	return fmt.Sprintf("%d items", len(sources))
 }
 
-func (m *model) toggle(p string) {
-	if m.selected[p] {
-		delete(m.selected, p)
+// toggle flips whether p is checked.
+func toggle(selected map[string]bool, p string) {
+	if selected[p] {
+		delete(selected, p)
 	} else {
-		m.selected[p] = true
+		selected[p] = true
 	}
 }
 
@@ -523,30 +530,38 @@ type entryRef struct {
 
 // selectionOrCurrent returns checked paths, or the cursor's path if none checked.
 func (m model) selectionOrCurrent() []string {
-	var out []string
-	listed := map[string]bool{}
-	for _, e := range m.entries { // preserve listing order
-		listed[e.Path] = true
-		if m.selected[e.Path] {
-			out = append(out, e.Path)
-		}
+	paths := make([]string, len(m.entries))
+	for i, e := range m.entries {
+		paths[i] = e.Path
 	}
-	// Then what was checked in other directories, which the "N selected" count
-	// includes.
-	var elsewhere []string
-	for p := range m.selected {
-		if !listed[p] {
-			elsewhere = append(elsewhere, p)
-		}
-	}
-	sort.Strings(elsewhere)
-	out = append(out, elsewhere...)
+	out := checkedPaths(paths, m.selected)
 	if len(out) == 0 {
 		if e, ok := m.current(); ok {
 			out = append(out, e.Path)
 		}
 	}
 	return out
+}
+
+// checkedPaths returns every selected path: first those in the open listing, in
+// its order, then what was checked in other directories.
+func checkedPaths(listing []string, selected map[string]bool) []string {
+	var out []string
+	listed := map[string]bool{}
+	for _, p := range listing {
+		listed[p] = true
+		if selected[p] {
+			out = append(out, p)
+		}
+	}
+	var elsewhere []string
+	for p := range selected {
+		if !listed[p] {
+			elsewhere = append(elsewhere, p)
+		}
+	}
+	sort.Strings(elsewhere)
+	return append(out, elsewhere...)
 }
 
 // refreshEntries replaces the listing of the current directory in place. The
@@ -656,17 +671,7 @@ func (m model) listLines(rows, width int, common map[string]bool) []string {
 			prefix = cursorStyle.Render("➤ ")
 		}
 		if checks {
-			check := "[ ]"
-			if m.selected[e.Path] {
-				check = "[x]"
-			}
-			switch {
-			case cursorRow:
-				check = cursorCellStyle(e.IsDir).Render(check)
-			case m.selected[e.Path]:
-				check = selectedStyle.Render(check)
-			}
-			prefix += check + " "
+			prefix += checkCell(m.selected[e.Path], e.IsDir, cursorRow)
 		}
 		out = append(out, listRow(width, prefix,
 			nameCell(e.Name, e.IsDir, common[e.Name], cursorRow),
@@ -676,6 +681,21 @@ func (m model) listLines(rows, width int, common map[string]bool) []string {
 		out = append(out, "")
 	}
 	return out[:rows]
+}
+
+// checkCell renders a listing row's checkbox.
+func checkCell(checked, isDir, cursorRow bool) string {
+	check := "[ ]"
+	if checked {
+		check = "[x]"
+	}
+	switch {
+	case cursorRow:
+		check = cursorCellStyle(isDir).Render(check)
+	case checked:
+		check = selectedStyle.Render(check)
+	}
+	return check + " "
 }
 
 func (m model) viewBrowser() string {
@@ -747,10 +767,14 @@ func (m model) statusText() string {
 	if m.err != nil && !m.destActive {
 		return errStyle.Render("error: ") + util.Printable(m.err.Error())
 	}
+	var parts []string
 	if n := len(m.selected); n > 0 {
-		return fmt.Sprintf("%d selected", n)
+		parts = append(parts, fmt.Sprintf("%d selected", n))
 	}
-	return ""
+	if n := len(m.localSelected); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d selected to upload", n))
+	}
+	return strings.Join(parts, " • ")
 }
 
 // searchSuffix renders an accepted (non-active) filter as a breadcrumb suffix,
