@@ -51,6 +51,10 @@ type model struct {
 	scrollMem  map[string]int // remembered scroll offset per directory, restored on the way back up
 	selected   map[string]bool
 	connecting bool
+	connID     int                // latest connection attempt; replies to others are dropped
+	cancelConn context.CancelFunc // abandons that attempt
+	navID      int                // latest directory change; replies to others are dropped
+	lost       bool               // the connection dropped; r reconnects
 	spinner    spinner.Model
 	sortMode   sortMode
 	focus      focusArea // which pane the arrow keys scroll
@@ -228,6 +232,8 @@ func (m model) sweepOrphanLogs(journaled []config.PendingTransfer) {
 // ── Messages ────────────────────────────────────────────────────────
 
 type connectedMsg struct {
+	conn    int  // matches model.connID
+	again   bool // a reconnect: stay in the same place
 	session *sshx.Session
 	dir     string
 	entries []sshx.Entry
@@ -235,6 +241,7 @@ type connectedMsg struct {
 
 type listedMsg struct {
 	session *sshx.Session // listing's connection; a reply from an old one is ignored
+	nav     int           // matches model.navID, unless refresh is set
 	dir     string
 	entries []sshx.Entry
 	refresh bool // re-reads the current directory rather than navigating
@@ -269,7 +276,12 @@ type updateAvailableMsg struct{ latest string }
 type errMsg struct {
 	err     error
 	session *sshx.Session
+	nav     int // for a directory change, matches model.navID
+	conn    int // for a connection attempt, matches model.connID
 }
+
+// lostMsg reports that a session's connection has ended.
+type lostMsg struct{ session *sshx.Session }
 
 // cancelledLinger is how long a cancelled transfer stays visible in the panel
 // before it is removed automatically.
@@ -277,36 +289,81 @@ const cancelledLinger = 10 * time.Second
 
 // ── Commands ────────────────────────────────────────────────────────
 
-func connectCmd(b config.Bookmark) tea.Cmd {
+// connect starts connecting to b, showing status meanwhile. With dir set it is a
+// reconnect that returns there; otherwise it opens the bookmark's start directory.
+func (m *model) connect(b config.Bookmark, dir, status string) tea.Cmd {
+	m.stopConnecting()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelConn = cancel
+	m.connecting = true
+	m.err = nil
+	m.status = status
+	return connectCmd(ctx, m.connID, b, dir)
+}
+
+// stopConnecting abandons any connection attempt in progress.
+func (m *model) stopConnecting() {
+	if m.cancelConn != nil {
+		m.cancelConn()
+		m.cancelConn = nil
+	}
+	m.connID++
+	m.connecting = false
+}
+
+func connectCmd(ctx context.Context, id int, b config.Bookmark, dir string) tea.Cmd {
 	return func() tea.Msg {
-		s, err := sshx.Open(b)
+		s, err := sshx.Open(ctx, b)
 		if err != nil {
-			return errMsg{err: err}
+			return errMsg{err: err, conn: id}
 		}
-		dir := s.Home()
+		stop := context.AfterFunc(ctx, func() { s.Close() })
+		defer stop()
+		again := dir != ""
+		if !again {
+			dir = s.Home()
+		}
 		entries, err := s.List(dir)
 		if err != nil {
 			s.Close()
-			return errMsg{err: err}
+			return errMsg{err: err, conn: id}
 		}
-		return connectedMsg{session: s, dir: dir, entries: entries}
+		return connectedMsg{conn: id, again: again, session: s, dir: dir, entries: entries}
 	}
 }
 
-func listCmd(s *sshx.Session, dir string) tea.Cmd {
+// waitLostCmd reports when s's connection ends.
+func waitLostCmd(s *sshx.Session) tea.Cmd {
+	if s == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		<-s.Lost()
+		return lostMsg{s}
+	}
+}
+
+// navigate opens another remote directory. Only the latest request counts, so a
+// slow reply cannot replace a listing opened after it was asked for.
+func (m *model) navigate(dir string) tea.Cmd {
+	m.navID++
+	return listCmd(m.session, dir, m.navID)
+}
+
+func listCmd(s *sshx.Session, dir string, nav int) tea.Cmd {
 	return func() tea.Msg {
 		entries, err := s.List(dir)
 		if err != nil {
-			return errMsg{err, s}
+			return errMsg{err: err, session: s, nav: nav}
 		}
-		return listedMsg{session: s, dir: dir, entries: entries}
+		return listedMsg{session: s, nav: nav, dir: dir, entries: entries}
 	}
 }
 
 // refreshCmd re-lists the directory already open. Its reply updates the listing
 // in place, and is dropped if the user has moved elsewhere by then.
 func refreshCmd(s *sshx.Session, dir string) tea.Cmd {
-	list := listCmd(s, dir)
+	list := listCmd(s, dir, 0)
 	return func() tea.Msg {
 		msg := list()
 		if l, ok := msg.(listedMsg); ok {
@@ -481,14 +538,42 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case errMsg:
-		if msg.session != nil && msg.session != m.session {
+		switch {
+		case msg.conn != 0:
+			if msg.conn != m.connID {
+				return m, nil
+			}
+			m.stopConnecting()
+		case msg.session != nil && (msg.session != m.session || m.lost):
+			return m, nil // lost connections are reported once, by lostMsg
+		case msg.nav != 0 && msg.nav != m.navID:
 			return m, nil
 		}
 		m.err = msg.err
-		m.connecting = false
+		return m, nil
+
+	case lostMsg:
+		if msg.session == m.session && m.session != nil {
+			m.lost = true
+			m.err = nil
+		}
 		return m, nil
 
 	case connectedMsg:
+		if msg.conn != m.connID {
+			if msg.session != nil {
+				msg.session.Close() // cancelled just as it succeeded
+			}
+			return m, nil
+		}
+		m.connecting = false
+		if msg.again {
+			m.session.Close()
+			m.session = msg.session
+			m.lost = false
+			m.refreshEntries(msg.entries)
+			return m, waitLostCmd(m.session)
+		}
 		m.closeSession() // normally none; never leak a live connection
 		m.session = msg.session
 		m.cwd = msg.dir
@@ -497,7 +582,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		sortEntries(m.entries, m.sortMode)
 		m.clearSearch()
 		m.brCursor, m.brOffset = 0, 0
-		m.connecting = false
 		m.err = nil
 		m.screen = screenBrowser
 		// Open the local pane alongside the remote listing, leaving focus on
@@ -507,7 +591,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m = m.toggleLocal()
 			m.focus = focusFiles
 		}
-		return m, nil
+		return m, waitLostCmd(m.session)
 
 	case listedMsg:
 		if msg.session != m.session {
@@ -517,6 +601,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.dir == m.cwd {
 				m.refreshEntries(msg.entries)
 			}
+			return m, nil
+		}
+		if msg.nav != m.navID {
 			return m, nil
 		}
 		prev := m.cwd
@@ -675,6 +762,14 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 
+	if ks == "r" && m.screen == screenBrowser && m.lost {
+		if m.connecting {
+			return m, nil, true
+		}
+		cmd := m.connect(m.session.Bookmark, m.cwd, "reconnecting to "+m.session.Bookmark.Label())
+		return m, cmd, true
+	}
+
 	if ks == "l" && m.screen == screenBrowser {
 		return m.toggleLocal(), nil, true
 	}
@@ -752,6 +847,7 @@ func stepInCycle(cycle []focusArea, cur focusArea, delta int) focusArea {
 // keep running; they show on the bookmarks screen and resume on the next launch.
 func (m model) doDisconnect() model {
 	m.confirmDisconnect = false
+	m.stopConnecting() // a reconnect may be under way
 	m.closeSession()
 	m.focus = focusFiles
 	m.screen = screenBookmarks

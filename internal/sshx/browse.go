@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"context"
 	"io/fs"
 	"path"
 	"strings"
@@ -26,21 +27,66 @@ type Session struct {
 	Bookmark config.Bookmark
 	client   *ssh.Client
 	sftp     *sftp.Client
+	lost     chan struct{} // closed when the connection ends
 }
 
-// Open dials the bookmark and starts an SFTP subsystem.
-func Open(b config.Bookmark) (*Session, error) {
-	client, err := Dial(b)
+// Open dials the bookmark and starts an SFTP subsystem. Cancelling ctx abandons
+// the attempt.
+func Open(ctx context.Context, b config.Bookmark) (*Session, error) {
+	client, err := Dial(ctx, b)
 	if err != nil {
 		return nil, err
 	}
+	lost := make(chan struct{})
+	go func() {
+		client.Wait()
+		close(lost)
+	}()
+	go keepAlive(client, lost, keepAliveInterval, keepAliveTimeout)
+
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
 	sc, err := sftp.NewClient(client)
 	if err != nil {
 		client.Close()
 		return nil, err
 	}
-	return &Session{Bookmark: b, client: client, sftp: sc}, nil
+	return &Session{Bookmark: b, client: client, sftp: sc, lost: lost}, nil
 }
+
+const (
+	keepAliveInterval = 15 * time.Second
+	keepAliveTimeout  = 20 * time.Second
+)
+
+// keepAlive closes client once the server stops answering, which a dropped
+// network does not otherwise reveal: requests would just wait forever.
+func keepAlive(client *ssh.Client, lost <-chan struct{}, interval, timeout time.Duration) {
+	for {
+		select {
+		case <-lost:
+			return
+		case <-time.After(interval):
+		}
+		reply := make(chan error, 1)
+		go func() {
+			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+			reply <- err
+		}()
+		select {
+		case err := <-reply:
+			if err == nil {
+				continue
+			}
+		case <-time.After(timeout):
+		}
+		client.Close()
+		return
+	}
+}
+
+// Lost is closed when the connection ends, whether dropped or closed.
+func (s *Session) Lost() <-chan struct{} { return s.lost }
 
 // Home returns a sensible starting directory: the bookmark's RemotePath if set,
 // otherwise the remote working directory (the login home).

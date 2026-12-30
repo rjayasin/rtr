@@ -3,8 +3,11 @@ package ui
 import (
 	"errors"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/rjayasin/rtr/internal/config"
 	"github.com/rjayasin/rtr/internal/sshx"
@@ -115,5 +118,65 @@ func TestRefreshKeepsSearchAndCursor(t *testing.T) {
 	next, _ = m.Update(listedMsg{dir: "/a", refresh: true, entries: list("m1")})
 	if got := next.(model).cwd; got != "/b" {
 		t.Errorf("cwd = %q, want /b", got)
+	}
+}
+
+// Only the latest directory asked for may open, however slowly earlier ones
+// reply.
+func TestLateListingIgnored(t *testing.T) {
+	m := testModel()
+	m.cwd = "/a"
+	m.navigate("/a/slow")
+	first := m.navID
+	m.navigate("/a/b")
+	next, _ := m.Update(listedMsg{nav: m.navID, dir: "/a/b"})
+	next, _ = next.Update(listedMsg{nav: first, dir: "/a/slow"})
+	next, _ = next.Update(errMsg{nav: first, err: errors.New("late")})
+	if got := next.(model); got.cwd != "/a/b" || got.err != nil {
+		t.Errorf("cwd = %q, err = %v; want /a/b and no error", got.cwd, got.err)
+	}
+}
+
+// esc abandons a connection attempt; its outcome, if it still arrives, must not
+// open the browser or show an error.
+func TestCancelConnecting(t *testing.T) {
+	m := testModel()
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(model)
+	if cmd == nil || !m.connecting {
+		t.Fatal("enter should start connecting")
+	}
+	id := m.connID
+	m = press(m, "esc")
+	next, _ = m.Update(connectedMsg{conn: id, dir: "/"})
+	next, _ = next.Update(errMsg{conn: id, err: errors.New("context canceled")})
+	if m = next.(model); m.connecting || m.screen != screenBookmarks || m.err != nil {
+		t.Errorf("connecting = %v, screen = %v, err = %v after cancel", m.connecting, m.screen, m.err)
+	}
+}
+
+// When the connection drops, r reconnects and stays in the same directory.
+func TestReconnect(t *testing.T) {
+	m := testModel()
+	m.screen = screenBrowser
+	m.session = &sshx.Session{Bookmark: config.Bookmark{Name: "nas"}}
+	m.cwd = "/a"
+	m.entries = []sshx.Entry{{Name: "x", Path: "/a/x"}, {Name: "y", Path: "/a/y"}}
+	m.sortMode, m.brCursor = sortNameAsc, 1
+
+	next, _ := m.Update(lostMsg{m.session})
+	m = next.(model)
+	if !strings.Contains(m.View(), "press r to reconnect") {
+		t.Fatalf("no reconnect hint:\n%s", m.View())
+	}
+	m = press(m, "r")
+	if !m.connecting {
+		t.Fatal("r should reconnect")
+	}
+	fresh := &sshx.Session{Bookmark: m.session.Bookmark}
+	next, _ = m.Update(connectedMsg{conn: m.connID, again: true, session: fresh, dir: "/a", entries: m.entries})
+	m = next.(model)
+	if e, _ := m.current(); m.lost || m.session != fresh || m.cwd != "/a" || e.Name != "y" {
+		t.Errorf("lost = %v, cwd = %q, cursor on %q after reconnecting", m.lost, m.cwd, e.Name)
 	}
 }

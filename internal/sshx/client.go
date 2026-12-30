@@ -6,6 +6,7 @@ package sshx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -23,7 +24,9 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-const dialTimeout = 20 * time.Second
+// connectTimeout bounds reaching a host and completing its SSH handshake, long
+// enough to confirm a key on a security token. A variable so tests can shorten it.
+var connectTimeout = 30 * time.Second
 
 func homeDir() string {
 	h, _ := os.UserHomeDir()
@@ -201,13 +204,12 @@ func clientConfig(b config.Bookmark) (*ssh.ClientConfig, func(), error) {
 		Auth:              methods,
 		HostKeyCallback:   cb,
 		HostKeyAlgorithms: hostKeyAlgos,
-		Timeout:           dialTimeout,
 	}, cleanup, nil
 }
 
 // Dial opens an SSH connection for the bookmark, transparently routing through a
-// jump host when one is configured.
-func Dial(b config.Bookmark) (*ssh.Client, error) {
+// jump host when one is configured. Cancelling ctx abandons the attempt.
+func Dial(ctx context.Context, b config.Bookmark) (*ssh.Client, error) {
 	b = resolveAlias(b)
 	if b.Host == "" {
 		return nil, errors.New("bookmark has no host")
@@ -222,7 +224,7 @@ func Dial(b config.Bookmark) (*ssh.Client, error) {
 	addr := net.JoinHostPort(b.Host, strconv.Itoa(b.EffectivePort()))
 
 	if b.JumpHost == "" {
-		return ssh.Dial("tcp", addr, cfg)
+		return connect(ctx, new(net.Dialer).DialContext, addr, cfg)
 	}
 
 	jb := parseJump(b.JumpHost)
@@ -231,21 +233,44 @@ func Dial(b config.Bookmark) (*ssh.Client, error) {
 		return nil, err
 	}
 	defer jcleanup()
-	jclient, err := ssh.Dial("tcp", net.JoinHostPort(jb.Host, strconv.Itoa(jb.EffectivePort())), jcfg)
+	jclient, err := connect(ctx, new(net.Dialer).DialContext, net.JoinHostPort(jb.Host, strconv.Itoa(jb.EffectivePort())), jcfg)
 	if err != nil {
 		return nil, fmt.Errorf("jump host %s: %w", b.JumpHost, err)
 	}
-	conn, err := jclient.Dial("tcp", addr)
+	client, err := connect(ctx, jclient.DialContext, addr, cfg)
 	if err != nil {
 		jclient.Close()
-		return nil, fmt.Errorf("dial %s via jump: %w", addr, err)
+		return nil, fmt.Errorf("via jump host %s: %w", b.JumpHost, err)
 	}
-	ncc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	return client, nil
+}
+
+// connect dials addr and performs the SSH handshake. ssh.ClientConfig.Timeout
+// covers only the dial, so a server that accepts and then says nothing would
+// otherwise hang it for good; here connectTimeout and ctx cover both.
+func connect(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error), addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, connectTimeout, errors.New("timed out"))
+	defer cancel()
+	fail := func(err error) error {
+		if ctx.Err() != nil {
+			err = context.Cause(ctx)
+		}
+		return fmt.Errorf("connect to %s: %w", addr, err)
+	}
+	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
-		jclient.Close()
-		return nil, err
+		return nil, fail(err)
 	}
-	return ssh.NewClient(ncc, chans, reqs), nil
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if !stop() && err == nil {
+		err = context.Cause(ctx) // ended just as the handshake finished
+	}
+	if err != nil {
+		conn.Close()
+		return nil, fail(err)
+	}
+	return ssh.NewClient(c, chans, reqs), nil
 }
 
 // parseJump parses a ProxyJump spec like "user@bastion:2222".

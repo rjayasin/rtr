@@ -117,11 +117,11 @@ func playScript(t *testing.T, script []byte) {
 			}
 		case b < 0x50:
 			i++
-			msg = connectedMsg{session: &sshx.Session{Bookmark: config.Bookmark{Name: "nas"}}, dir: "/d", entries: listing(arg)}
+			msg = connectedMsg{conn: m.connID, session: &sshx.Session{Bookmark: config.Bookmark{Name: "nas"}}, dir: "/d", entries: listing(arg)}
 		case b < 0x58:
 			i++
 			if m.session != nil {
-				msg = listedMsg{session: m.session, dir: []string{"/", "/d", "/d/a", "/d/tab\tname"}[arg%4], entries: listing(arg)}
+				msg = listedMsg{session: m.session, nav: m.navID, dir: []string{"/", "/d", "/d/a", "/d/tab\tname"}[arg%4], entries: listing(arg)}
 			}
 		case b < 0x60:
 			i++
@@ -141,6 +141,9 @@ func playScript(t *testing.T, script []byte) {
 		case b < 0x80:
 			i++
 			msg = errMsg{err: errors.New("sftp: " + fuzzNames[int(arg)%len(fuzzNames)])}
+			if arg >= 0x80 && m.session != nil {
+				msg = lostMsg{m.session}
+			}
 		case b < 0xc0:
 			i++
 			msg = tea.WindowSizeMsg{Width: int(b-0x80) * 3, Height: int(arg) % 60}
