@@ -22,6 +22,7 @@ func (m model) helpGroups() []keyGroup {
 	transfers := keyGroup{"Transfers panel", []keyHelp{
 		{"↑/↓", "select"},
 		{"c", "cancel highlighted"},
+		{"r", "retry failed"},
 		{"x", "clear finished"},
 		{"tab/esc", "back"},
 	}}

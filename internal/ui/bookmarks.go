@@ -48,8 +48,8 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case "d":
 		if len(m.cfg.Bookmarks) > 0 {
-			m.err = m.cfg.RemoveBookmark(m.cfg.Bookmarks[m.bmCursor])
-			m.bmCursor = clamp(m.bmCursor, 0, max(len(m.cfg.Bookmarks)-1, 0))
+			m.confirmDelete = true
+			m.confirmChoice = 1 // default to No
 		}
 	case "enter":
 		if len(m.cfg.Bookmarks) > 0 {
@@ -59,6 +59,12 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// deleteBookmark removes the highlighted bookmark.
+func (m *model) deleteBookmark() {
+	m.err = m.cfg.RemoveBookmark(m.cfg.Bookmarks[m.bmCursor])
+	m.bmCursor = clamp(m.bmCursor, 0, max(len(m.cfg.Bookmarks)-1, 0))
 }
 
 func (m model) viewBookmarks() string {
@@ -163,7 +169,14 @@ func (fs *formState) focusNext(dir int) {
 
 func (m model) saveForm() (tea.Model, tea.Cmd) {
 	get := func(i int) string { return strings.TrimSpace(m.form.inputs[i].Value()) }
-	port, _ := strconv.Atoi(get(3))
+	port := 0 // blank: 22, or what ~/.ssh/config says
+	if s := get(3); s != "" {
+		var err error
+		if port, err = strconv.Atoi(s); err != nil || port < 1 || port > 65535 {
+			m.err = fmt.Errorf("port must be a number from 1 to 65535")
+			return m, nil
+		}
+	}
 	b := config.Bookmark{
 		Name:       get(0),
 		User:       get(1),

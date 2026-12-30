@@ -767,8 +767,8 @@ func TestDisconnectConfirm(t *testing.T) {
 	if m.screen != screenBrowser {
 		t.Fatalf("should stay on the browser while confirming, got screen %d", m.screen)
 	}
-	if m.disconnectChoice != 1 {
-		t.Errorf("prompt should default to No, got choice %d", m.disconnectChoice)
+	if m.confirmChoice != 1 {
+		t.Errorf("prompt should default to No, got choice %d", m.confirmChoice)
 	}
 	view := ansi.Strip(m.View())
 	if !strings.Contains(view, "Disconnect") || !strings.Contains(view, "Yes") || !strings.Contains(view, "No") {
@@ -827,8 +827,8 @@ func TestDisconnectArrowSelection(t *testing.T) {
 	m = updated.(model)
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyLeft})
 	m = updated.(model)
-	if m.disconnectChoice != 0 {
-		t.Fatalf("← should select Yes, got choice %d", m.disconnectChoice)
+	if m.confirmChoice != 0 {
+		t.Fatalf("← should select Yes, got choice %d", m.confirmChoice)
 	}
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = updated.(model)
