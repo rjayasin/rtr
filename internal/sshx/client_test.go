@@ -1,29 +1,86 @@
 package sshx
 
 import (
+	"context"
 	"crypto/ed25519"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
-	"github.com/kevinburke/ssh_config"
 	"github.com/rjayasin/rtr/internal/config"
 	"github.com/skeema/knownhosts"
 	"golang.org/x/crypto/ssh"
 )
 
-// resolveAlias must not adopt ssh_config's *default* IdentityFile
-// ("~/.ssh/identity") for a host that has no explicit entry — doing so used to
-// suppress the default-key scan in authMethods and leave hosts with no agent
-// unable to authenticate.
-func TestResolveAliasIgnoresDefaultIdentity(t *testing.T) {
-	b := resolveAlias(config.Bookmark{Host: "no-such-host.invalid.example", User: "x"})
-	if b.Identity == ssh_config.Default("IdentityFile") {
-		t.Errorf("Identity adopted the ssh_config default %q", b.Identity)
+// useSSHConfig points ssh at a config file holding text.
+func useSSHConfig(t *testing.T, text string) {
+	t.Helper()
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh not installed")
 	}
-	if b.Identity != "" {
-		t.Logf("Identity resolved from local ssh_config: %q", b.Identity)
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := sshOptions
+	sshOptions = []string{"-F", path}
+	t.Cleanup(func() { sshOptions = old })
+}
+
+// ~/.ssh/config applies whether a host is named by Host or by ssh_alias, and the
+// bookmark's own settings win over it.
+func TestResolve(t *testing.T) {
+	useSSHConfig(t, `
+Host box
+	HostName 10.0.0.5
+	User admin
+	Port 2222
+	IdentityFile /keys/box
+	ProxyJump gate
+Match host 10.0.0.6
+	User matched
+`)
+	mine := filepath.Join(t.TempDir(), "id") // ssh skips one that doesn't exist
+	if err := os.WriteFile(mine, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		b    config.Bookmark
+		want target
+		id   string
+	}{
+		{"host", config.Bookmark{Host: "box"}, target{host: "10.0.0.5", port: "2222", user: "admin", jump: "gate"}, "/keys/box"},
+		{"alias", config.Bookmark{SSHAlias: "box"}, target{host: "10.0.0.5", port: "2222", user: "admin", jump: "gate"}, "/keys/box"},
+		{"overrides", config.Bookmark{SSHAlias: "box", Host: "other", User: "me", Port: 22, Identity: mine, JumpHost: "a,me@b:23"},
+			target{host: "other", port: "22", user: "me", jump: "a,me@b:23"}, mine},
+		{"match", config.Bookmark{Host: "10.0.0.6", Port: 5}, target{host: "10.0.0.6", port: "5", user: "matched"}, ""},
+		{"ipv6", config.Bookmark{Host: "[::1]", User: "me"}, target{host: "::1", port: "22", user: "me"}, ""},
+	} {
+		got, err := resolve(context.Background(), tc.b)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if tc.id != "" && (len(got.identities) == 0 || got.identities[0] != tc.id) {
+			t.Errorf("%s: identities = %q, want %q first", tc.name, got.identities, tc.id)
+		}
+		got.identities = nil
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: resolve() = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A ProxyJump that leads back to itself must fail rather than recurse forever.
+func TestJumpLoop(t *testing.T) {
+	useSSHConfig(t, "Host a\n\tProxyJump b\nHost b\n\tProxyJump a\n")
+	if _, err := Dial(context.Background(), config.Bookmark{Host: "a"}); err == nil || !strings.Contains(err.Error(), "too many jump hosts") {
+		t.Errorf("err = %v", err)
 	}
 }
 

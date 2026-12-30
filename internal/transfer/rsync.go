@@ -4,12 +4,10 @@
 package transfer
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
 	"github.com/rjayasin/rtr/internal/config"
-	"github.com/rjayasin/rtr/internal/util"
 )
 
 // Job describes one rsync transfer between this machine and the bookmark's host.
@@ -25,24 +23,18 @@ type Job struct {
 	Cfg        config.RsyncConfig
 }
 
-// sshTransport builds the `ssh ...` string passed to rsync's -e option, carrying
-// the bookmark's port, identity, and jump host. Returns "" when no non-default
-// options are needed (rsync then uses its built-in ssh, honoring ~/.ssh/config).
+// sshTransport builds the `ssh ...` string passed to rsync's -e option from the
+// bookmark's settings. Returns "" when it has none (rsync then uses its built-in
+// ssh, honoring ~/.ssh/config).
 func sshTransport(b config.Bookmark) string {
-	parts := []string{"ssh"}
-	if p := b.EffectivePort(); p != 22 {
-		parts = append(parts, "-p", fmt.Sprintf("%d", p))
-	}
-	if b.Identity != "" {
-		parts = append(parts, "-i", rshQuote(util.ExpandHome(b.Identity)))
-	}
-	if b.JumpHost != "" {
-		parts = append(parts, "-J", rshQuote(b.JumpHost))
-	}
-	if len(parts) == 1 {
+	args := b.SSHArgs()
+	if len(args) == 0 {
 		return ""
 	}
-	return strings.Join(parts, " ")
+	for i, a := range args {
+		args[i] = rshQuote(a)
+	}
+	return "ssh " + strings.Join(args, " ")
 }
 
 // rshQuote quotes one word of rsync's -e value. rsync splits that value itself:

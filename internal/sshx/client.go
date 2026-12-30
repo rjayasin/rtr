@@ -11,12 +11,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/kevinburke/ssh_config"
 	"github.com/rjayasin/rtr/internal/config"
 	"github.com/rjayasin/rtr/internal/util"
 	"github.com/skeema/knownhosts"
@@ -33,94 +34,103 @@ func homeDir() string {
 	return h
 }
 
-// resolveAlias fills empty bookmark fields from a matching ~/.ssh/config Host.
-func resolveAlias(b config.Bookmark) config.Bookmark {
-	alias := b.SSHAlias
-	if alias == "" {
-		alias = b.Host
+// target is where and how to connect, once ~/.ssh/config has been applied.
+type target struct {
+	host, port, user string
+	identities       []string
+	jump             string // ProxyJump hops, comma separated; the last is nearest the host
+}
+
+// sshOptions are extra options for the ssh command, for tests.
+var sshOptions []string
+
+// resolve asks ssh itself how it would connect to the bookmark, so that every
+// ~/.ssh/config feature (HostName, ProxyJump, Match, Include, ...) means the same
+// here as it does for the transfers, which run ssh.
+func resolve(ctx context.Context, b config.Bookmark) (target, error) {
+	args := append([]string{"-G", "-T"}, sshOptions...)
+	args = append(args, b.SSHArgs()...)
+	if b.User != "" {
+		args = append(args, "-l", b.User)
 	}
-	if alias == "" {
-		return b
-	}
-	if b.Host == "" || b.SSHAlias != "" {
-		if hn, _ := ssh_config.GetStrict(alias, "HostName"); hn != "" {
-			b.Host = hn
+	cmd := exec.CommandContext(ctx, "ssh", append(args, "--", unbracket(b.SSHHost()))...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			err = errors.New(msg)
 		}
+		return target{}, fmt.Errorf("ssh config: %w", err)
 	}
-	if b.User == "" {
-		if u, _ := ssh_config.GetStrict(alias, "User"); u != "" {
-			b.User = u
-		}
-	}
-	if b.Port == 0 {
-		if ps, _ := ssh_config.GetStrict(alias, "Port"); ps != "" {
-			if p, err := strconv.Atoi(ps); err == nil {
-				b.Port = p
+	var t target
+	for line := range strings.Lines(string(out)) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch k {
+		case "hostname":
+			t.host = unbracket(v)
+		case "port":
+			t.port = v
+		case "user":
+			t.user = v
+		case "identityfile":
+			t.identities = append(t.identities, v)
+		case "proxyjump":
+			if v != "none" {
+				t.jump = v
 			}
 		}
 	}
-	if b.Identity == "" {
-		// GetStrict returns the library default ("~/.ssh/identity") when the host
-		// has no explicit IdentityFile; ignore that so the default-key scan in
-		// authMethods still runs.
-		if id, _ := ssh_config.GetStrict(alias, "IdentityFile"); id != "" && id != ssh_config.Default("IdentityFile") {
-			b.Identity = id
-		}
+	tokens := strings.NewReplacer("%%", "%", "%d", homeDir(), "%h", t.host, "%r", t.user)
+	for i, id := range t.identities {
+		t.identities[i] = util.ExpandHome(tokens.Replace(id))
 	}
-	if b.Host == "" {
-		b.Host = alias
-	}
-	b.Host = unbracket(b.Host)
-	return b
+	return t, nil
 }
 
-func keyAuth(path string) (ssh.AuthMethod, error) {
-	data, err := os.ReadFile(util.ExpandHome(path))
-	if err != nil {
-		return nil, err
-	}
-	signer, err := ssh.ParsePrivateKey(data)
-	if err != nil {
-		// Encrypted keys without a passphrase prompt are left to the agent.
-		return nil, err
-	}
-	return ssh.PublicKeys(signer), nil
-}
-
-// authMethods assembles the SSH auth methods for a bookmark. The returned
+// authMethods assembles the SSH auth methods: configured identity files, then
+// ssh-agent, then the default key files, so a missing identity never leaves us
+// with no methods when a usable default key is present. They are offered as one
+// method because x/crypto tries each kind of method only once. The returned
 // cleanup closes the ssh-agent socket connection (a no-op when no agent is
 // used); callers must invoke it once the handshake has completed, since the
 // agent is only consulted during authentication.
-func authMethods(b config.Bookmark) (methods []ssh.AuthMethod, cleanup func()) {
+func authMethods(identities []string) (methods []ssh.AuthMethod, cleanup func()) {
 	cleanup = func() {}
+	var defaults []string
+	for _, name := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
+		defaults = append(defaults, filepath.Join(homeDir(), ".ssh", name))
+	}
+	readKeys := func(paths []string, skip []string) (signers []ssh.Signer) {
+		for _, p := range paths {
+			if slices.Contains(skip, p) {
+				continue
+			}
+			if data, err := os.ReadFile(p); err == nil {
+				// Encrypted keys without a passphrase prompt are left to the agent.
+				if s, err := ssh.ParsePrivateKey(data); err == nil {
+					signers = append(signers, s)
+				}
+			}
+		}
+		return signers
+	}
+	var fromAgent func() ([]ssh.Signer, error)
 	if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
 		if conn, err := net.Dial("unix", sock); err == nil {
 			cleanup = func() { conn.Close() }
-			methods = append(methods, ssh.PublicKeysCallback(agent.NewClient(conn).Signers))
+			fromAgent = agent.NewClient(conn).Signers
 		}
 	}
-	seen := map[string]bool{}
-	addKey := func(path string) {
-		p := util.ExpandHome(path)
-		if p == "" || seen[p] {
-			return
+	return []ssh.AuthMethod{ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+		signers := readKeys(identities, defaults)
+		if fromAgent != nil {
+			if s, err := fromAgent(); err == nil {
+				signers = append(signers, s...)
+			}
 		}
-		seen[p] = true
-		if _, err := os.Stat(p); err != nil {
-			return
-		}
-		if m, err := keyAuth(p); err == nil {
-			methods = append(methods, m)
-		}
-	}
-	// Try an explicitly configured identity first, then always fall back to the
-	// usual default key names (so a missing/bogus identity never leaves us with
-	// no methods when an unencrypted default key is present).
-	addKey(b.Identity)
-	for _, name := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
-		addKey(filepath.Join(homeDir(), ".ssh", name))
-	}
-	return methods, cleanup
+		return append(signers, readKeys(defaults, nil)...), nil
+	})}, cleanup
 }
 
 // hostKeyConfig builds the host-key verification callback and the list of host
@@ -188,67 +198,84 @@ func appendKnownHost(path, hostname string, remote net.Addr, key ssh.PublicKey) 
 // clientConfig builds the SSH client config. The returned cleanup releases the
 // ssh-agent connection backing the auth methods and must be called once the
 // handshake using this config has finished.
-func clientConfig(b config.Bookmark) (*ssh.ClientConfig, func(), error) {
-	addr := net.JoinHostPort(b.Host, strconv.Itoa(b.EffectivePort()))
+func clientConfig(t target) (*ssh.ClientConfig, func(), error) {
+	addr := net.JoinHostPort(t.host, t.port)
 	cb, hostKeyAlgos, err := hostKeyConfig(filepath.Join(homeDir(), ".ssh", "known_hosts"), addr)
 	if err != nil {
 		return nil, func() {}, err
 	}
-	user := b.User
-	if user == "" {
-		user = os.Getenv("USER")
-	}
-	methods, cleanup := authMethods(b)
+	methods, cleanup := authMethods(t.identities)
 	return &ssh.ClientConfig{
-		User:              user,
+		User:              t.user,
 		Auth:              methods,
 		HostKeyCallback:   cb,
 		HostKeyAlgorithms: hostKeyAlgos,
 	}, cleanup, nil
 }
 
-// Dial opens an SSH connection for the bookmark, transparently routing through a
-// jump host when one is configured. Cancelling ctx abandons the attempt.
+// maxJumps bounds a chain of jump hosts, which ~/.ssh/config can make circular.
+const maxJumps = 8
+
+// Dial opens an SSH connection for the bookmark, transparently routing through
+// jump hosts when any are configured. Cancelling ctx abandons the attempt.
 func Dial(ctx context.Context, b config.Bookmark) (*ssh.Client, error) {
-	b = resolveAlias(b)
-	if b.Host == "" {
+	if b.SSHHost() == "" {
 		return nil, errors.New("bookmark has no host")
 	}
-	cfg, cleanup, err := clientConfig(b)
+	return dial(ctx, b, 0)
+}
+
+func dial(ctx context.Context, b config.Bookmark, jumps int) (*ssh.Client, error) {
+	t, err := resolve(ctx, b)
 	if err != nil {
 		return nil, err
 	}
-	// The agent is only needed during the handshake, which ssh.Dial /
-	// NewClientConn complete before this function returns; release it after.
-	defer cleanup()
-	addr := net.JoinHostPort(b.Host, strconv.Itoa(b.EffectivePort()))
-
-	if b.JumpHost == "" {
-		return connect(ctx, new(net.Dialer).DialContext, addr, cfg)
+	addr := net.JoinHostPort(t.host, t.port)
+	if t.jump == "" {
+		return handshake(ctx, new(net.Dialer).DialContext, addr, t)
 	}
-
-	jb := parseJump(b.JumpHost)
-	jcfg, jcleanup, err := clientConfig(jb)
+	if jumps == maxJumps {
+		return nil, errors.New("too many jump hosts; does ProxyJump in ~/.ssh/config loop?")
+	}
+	// As ssh does: reach the last hop first, through the ones before it.
+	rest, last := "", t.jump
+	if i := strings.LastIndexByte(t.jump, ','); i >= 0 {
+		rest, last = t.jump[:i], t.jump[i+1:]
+	}
+	jb := parseJump(last)
+	jb.JumpHost = rest
+	jclient, err := dial(ctx, jb, jumps+1)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("jump host %s: %w", last, err)
 	}
-	defer jcleanup()
-	jclient, err := connect(ctx, new(net.Dialer).DialContext, net.JoinHostPort(jb.Host, strconv.Itoa(jb.EffectivePort())), jcfg)
-	if err != nil {
-		return nil, fmt.Errorf("jump host %s: %w", b.JumpHost, err)
-	}
-	client, err := connect(ctx, jclient.DialContext, addr, cfg)
+	client, err := handshake(ctx, jclient.DialContext, addr, t)
 	if err != nil {
 		jclient.Close()
-		return nil, fmt.Errorf("via jump host %s: %w", b.JumpHost, err)
+		return nil, fmt.Errorf("via jump host %s: %w", last, err)
 	}
+	go func() {
+		_ = client.Wait()
+		jclient.Close()
+	}()
 	return client, nil
+}
+
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// handshake connects to t at addr. The agent is only needed until it returns.
+func handshake(ctx context.Context, dial dialFunc, addr string, t target) (*ssh.Client, error) {
+	cfg, cleanup, err := clientConfig(t)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	return connect(ctx, dial, addr, cfg)
 }
 
 // connect dials addr and performs the SSH handshake. ssh.ClientConfig.Timeout
 // covers only the dial, so a server that accepts and then says nothing would
 // otherwise hang it for good; here connectTimeout and ctx cover both.
-func connect(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error), addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+func connect(ctx context.Context, dial dialFunc, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, connectTimeout, errors.New("timed out"))
 	defer cancel()
 	fail := func(err error) error {

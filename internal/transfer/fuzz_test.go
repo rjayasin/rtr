@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,7 @@ func FuzzBuildArgsRemoteSpec(f *testing.F) {
 	f.Add("me", "nas", "", "/data/a b")
 	f.Add("me", "::1", "", "/data/x")
 	f.Add("", "", "box", "/data/x")
+	f.Add("me", "10.0.0.5", "box", "/data/x")
 	f.Fuzz(func(t *testing.T, user, host, alias, src string) {
 		if strings.ContainsAny(user+host+alias, "@/[]") || strings.Contains(user+alias, ":") || (host == "" && alias == "") {
 			t.Skip()
@@ -156,8 +158,11 @@ func FuzzBuildArgsRemoteSpec(f *testing.F) {
 		args := BuildArgs(Job{Bookmark: b, Sources: []string{"/" + src}, LocalDest: "/d"})
 		h, p, ok := hostSpec(args[len(args)-2])
 		want := host
-		if want == "" {
-			want = alias
+		if alias != "" {
+			want = alias // so ssh applies its settings; host is passed separately
+			if i := slices.Index(args, "-e"); host != "" && (i < 0 || !slices.Contains(splitRsh(args[i+1]), "HostName="+host)) {
+				t.Errorf("host %q is not passed to ssh: %q", host, args)
+			}
 		}
 		if user != "" {
 			want = user + "@" + want
