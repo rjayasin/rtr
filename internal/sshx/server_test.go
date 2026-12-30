@@ -156,7 +156,7 @@ func TestSessionThroughJumpHost(t *testing.T) {
 	if want := []string{"a false", "link true", "sub true"}; !slices.Equal(got, want) {
 		t.Errorf("List() = %q, want %q", got, want)
 	}
-	if n := s.PathSize(dir); n < 16 {
+	if n := s.PathSize(context.Background(), dir); n < 16 {
 		t.Errorf("PathSize() = %d, want at least 16", n)
 	}
 	s.RemoveDirsNamed(dir, ".part")

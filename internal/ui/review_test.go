@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -143,5 +144,37 @@ func TestFailureReasonAndRetry(t *testing.T) {
 		if x := next.(model).transfers[0]; cmd == nil || x.done || x.err != nil || x.problem != "" {
 			t.Errorf("retry left %+v", x)
 		}
+	}
+}
+
+// The spinner ticks only while something is loading, so an idle screen is not
+// redrawn.
+func TestSpinnerStopsWhenIdle(t *testing.T) {
+	m := testModel()
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter}) // starts connecting
+	if m = next.(model); !m.spinning {
+		t.Fatal("the spinner should run while connecting")
+	}
+	m = press(m, "esc")
+	next, cmd := m.Update(m.spinner.Tick())
+	if m = next.(model); m.spinning || cmd != nil {
+		t.Error("the spinner should stop once nothing is loading")
+	}
+}
+
+// Closing the popover ends the size calculation.
+func TestMeasuringStops(t *testing.T) {
+	m := testModel()
+	stopped := false
+	cmd := m.measure([]string{"/big"}, func(ctx context.Context, _ string) int64 {
+		stopped = ctx.Err() != nil
+		return 0
+	})
+	m.destActive = true
+	m.screen = screenBrowser
+	m = press(m, "esc")
+	cmd()
+	if !stopped || m.sizeLoading {
+		t.Errorf("walk cancelled = %v, loading = %v", stopped, m.sizeLoading)
 	}
 }

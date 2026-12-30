@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -57,37 +59,47 @@ func (s sortMode) String() string {
 // and isDir extract the sort keys, letting the remote and local panes share one
 // impl.
 func sortByMode[T any](entries []T, mode sortMode, name func(T) string, mod func(T) time.Time, size func(T) int64, isDir func(T) bool) {
-	sort.SliceStable(entries, func(i, j int) bool {
-		a, b := entries[i], entries[j]
-		na, nb := strings.ToLower(name(a)), strings.ToLower(name(b))
+	// Lowercase each name once, not at every comparison.
+	type keyed struct {
+		name  string
+		entry T
+	}
+	ks := make([]keyed, len(entries))
+	for i, e := range entries {
+		ks[i] = keyed{strings.ToLower(name(e)), e}
+	}
+	slices.SortStableFunc(ks, func(x, y keyed) int {
+		a, b := x.entry, y.entry
+		byName := strings.Compare(x.name, y.name)
 		switch mode {
 		case sortSizeDesc, sortSizeAsc:
-			if isDir(a) != isDir(b) {
-				return !isDir(a) // files first, in either direction
-			}
-			if !isDir(a) && size(a) != size(b) {
-				if mode == sortSizeDesc {
-					return size(a) > size(b) // largest first
+			if isDir(a) != isDir(b) { // files first, in either direction
+				if isDir(b) {
+					return -1
 				}
-				return size(a) < size(b) // smallest first
+				return 1
 			}
-			return na < nb
+			if isDir(a) {
+				return byName
+			}
+			c := cmp.Compare(size(a), size(b)) // smallest first
+			if mode == sortSizeDesc {
+				c = -c
+			}
+			return cmp.Or(c, byName)
 		case sortTimeDesc:
-			if !mod(a).Equal(mod(b)) {
-				return mod(a).After(mod(b)) // newest first
-			}
-			return na < nb
+			return cmp.Or(mod(b).Compare(mod(a)), byName) // newest first
 		case sortTimeAsc:
-			if !mod(a).Equal(mod(b)) {
-				return mod(a).Before(mod(b)) // oldest first
-			}
-			return na < nb
+			return cmp.Or(mod(a).Compare(mod(b)), byName) // oldest first
 		case sortNameDesc:
-			return na > nb
+			return -byName
 		default: // sortNameAsc
-			return na < nb
+			return byName
 		}
 	})
+	for i, k := range ks {
+		entries[i] = k.entry
+	}
 }
 
 // sortEntries orders a remote listing in place by the chosen key.
@@ -244,12 +256,9 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.pendingSources = sources
-		m.pendingSize = 0
-		m.sizeReqID++
 		var sizeCalc tea.Cmd
 		if m.session != nil {
-			m.sizeLoading = true
-			sizeCalc = sizeCmd(m.sizeReqID, m.session, sources)
+			sizeCalc = m.measure(sources, m.session.PathSize)
 		}
 		m.destInput.SetValue(m.defaultDest())
 		m.destInput.Focus()
@@ -326,6 +335,7 @@ func (m model) updateDestPopover(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch key.String() {
 	case "esc":
+		m.stopMeasuring()
 		m.destActive = false
 		m.destUpload = false
 		m.destInput.Blur()
@@ -376,6 +386,7 @@ func (m model) updateDestPopover(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// percent lands.
 			bytesPerPct: m.sizeScale(),
 		})
+		m.stopMeasuring()
 		m.destActive = false
 		m.destInput.Blur()
 		m.selected = map[string]bool{} // ready for the next selection
@@ -435,6 +446,7 @@ func (m model) startUpload() (tea.Model, tea.Cmd) {
 		// walked, so the bar moves before rsync's first whole percent lands.
 		bytesPerPct: m.sizeScale(),
 	})
+	m.stopMeasuring()
 	m.destActive = false
 	m.destUpload = false
 	m.destInput.Blur()
