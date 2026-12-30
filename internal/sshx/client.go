@@ -163,10 +163,7 @@ func appendKnownHost(path, hostname string, remote net.Addr, key ssh.PublicKey) 
 		// Without a final newline the new entry would run into the last one,
 		// making the whole file unreadable.
 		last := make([]byte, 1)
-		if _, err := f.ReadAt(last, fi.Size()-1); err != nil {
-			return err
-		}
-		if last[0] != '\n' {
+		if _, err := f.ReadAt(last, fi.Size()-1); err == nil && last[0] != '\n' {
 			line.WriteByte('\n')
 		}
 	}
@@ -184,7 +181,7 @@ func clientConfig(t target) (*ssh.ClientConfig, func(), error) {
 	addr := net.JoinHostPort(t.host, t.port)
 	cb, hostKeyAlgos, err := hostKeyConfig(filepath.Join(homeDir(), ".ssh", "known_hosts"), addr)
 	if err != nil {
-		return nil, func() {}, err
+		return nil, nil, err
 	}
 	methods, cleanup := authMethods(t.identities)
 	return &ssh.ClientConfig{

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,10 +224,7 @@ func New(cfg *config.Config, version string) model {
 // journaled transfer references — leftovers from a crash or a journal write
 // that never happened.
 func (m model) sweepOrphanLogs() {
-	logs, err := filepath.Glob(filepath.Join(m.xferLogDir, "*.log*")) // and exit files
-	if err != nil {
-		return
-	}
+	logs, _ := filepath.Glob(filepath.Join(m.xferLogDir, "*.log*")) // and exit files
 	inUse := map[string]bool{}
 	for _, x := range m.transfers {
 		inUse[x.logPath] = true
@@ -294,8 +292,8 @@ type errMsg struct {
 type lostMsg struct{ session *sshx.Session }
 
 // cancelledLinger is how long a cancelled transfer stays visible in the panel
-// before it is removed automatically.
-const cancelledLinger = 10 * time.Second
+// before it is removed automatically. A variable so tests can shorten it.
+var cancelledLinger = 10 * time.Second
 
 // ── Commands ────────────────────────────────────────────────────────
 
@@ -463,6 +461,9 @@ func localPathSize(ctx context.Context, root string) int64 {
 	return total
 }
 
+// latestVersion is a variable so tests can stay offline.
+var latestVersion = update.Latest
+
 // checkUpdateCmd looks up the latest release in the background and, only if a
 // newer version exists, reports it. Failures (offline, etc.) are swallowed so
 // the check never disrupts startup; it is skipped when RTR_NO_UPDATE_CHECK is
@@ -474,7 +475,7 @@ func checkUpdateCmd(version string) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		latest, newer, err := update.Latest(ctx, version)
+		latest, newer, err := latestVersion(ctx, version)
 		if err != nil || !newer {
 			return nil
 		}
@@ -713,10 +714,9 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateBookmarks(msg)
 	case screenForm:
 		return m.updateForm(msg)
-	case screenBrowser:
+	default:
 		return m.updateBrowser(msg)
 	}
-	return m, nil
 }
 
 // handleGlobalKey processes keys that apply regardless of the current screen:
@@ -874,12 +874,8 @@ func (m model) focusCycle() []focusArea {
 
 // stepInCycle returns the pane delta steps (+1 forward, -1 backward) from cur.
 func stepInCycle(cycle []focusArea, cur focusArea, delta int) focusArea {
-	for i, f := range cycle {
-		if f == cur {
-			return cycle[(i+delta+len(cycle))%len(cycle)]
-		}
-	}
-	return cycle[0]
+	n := len(cycle)
+	return cycle[(slices.Index(cycle, cur)+delta+n)%n]
 }
 
 // doDisconnect closes the session and returns to the bookmarks screen. Downloads
@@ -930,9 +926,10 @@ func (m model) View() string {
 	return v
 }
 
-// Run launches the rtr TUI against the given config and blocks until exit.
-func Run(cfg *config.Config, version string) error {
-	p := tea.NewProgram(New(cfg, version), tea.WithAltScreen())
+// Run launches the rtr TUI against the given config and blocks until exit. opts
+// can replace the terminal.
+func Run(cfg *config.Config, version string, opts ...tea.ProgramOption) error {
+	p := tea.NewProgram(New(cfg, version), append(opts, tea.WithAltScreen())...)
 	_, err := p.Run()
 	return err
 }

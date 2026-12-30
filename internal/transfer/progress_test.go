@@ -22,6 +22,14 @@ func TestParseProgressLine(t *testing.T) {
 			eta:     "0:00:12",
 		},
 		{
+			name:    "malformed size",
+			line:    "  1.2.3   7%    1.00MB/s    0:00:01",
+			ok:      true,
+			percent: 7,
+			rate:    "1.00MB/s",
+			eta:     "0:00:01",
+		},
+		{
 			name:    "human readable with xfr suffix",
 			line:    "          4.59M     100%  120.00MB/s    0:00:00 (xfr#1, to-chk=0/1)",
 			ok:      true,

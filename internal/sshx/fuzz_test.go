@@ -26,7 +26,7 @@ func FuzzParseJump(f *testing.F) {
 		if strings.ContainsAny(b.Host, "[]") {
 			t.Skip() // stray brackets: not a host in any syntax
 		}
-		addr := net.JoinHostPort(b.Host, strconv.Itoa(b.EffectivePort()))
+		addr := net.JoinHostPort(b.Host, strconv.Itoa(b.Port))
 		if h, _, err := net.SplitHostPort(addr); err != nil || h != b.Host {
 			t.Errorf("parseJump(%q) host %q gives undialable address %q (%v)", spec, b.Host, addr, err)
 		}

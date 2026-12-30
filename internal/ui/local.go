@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,14 +18,9 @@ import (
 // localHostName is this machine's hostname with any domain dropped (so
 // "rMBP.local" heads the pane as "rMBP"), falling back to "local".
 func localHostName() string {
-	h, err := os.Hostname()
-	if err != nil || h == "" {
-		return "local"
-	}
-	if i := strings.IndexByte(h, '.'); i > 0 {
-		h = h[:i]
-	}
-	return h
+	h, _ := os.Hostname()
+	h, _, _ = strings.Cut(h, ".")
+	return cmp.Or(h, "local")
 }
 
 // localEntry is one item in the local file pane's listing.
@@ -311,9 +307,6 @@ func (m *model) clampLocalScroll() {
 	}
 	if m.localCursor >= m.localOffset+rows {
 		m.localOffset = m.localCursor - rows + 1
-	}
-	if m.localOffset < 0 {
-		m.localOffset = 0
 	}
 }
 

@@ -1264,7 +1264,7 @@ func TestHandleEvent(t *testing.T) {
 	m := testModel()
 	m.transfers = []*xfer{{id: 7, label: "f", handle: &transfer.Handle{Events: make(chan transfer.Event)}}}
 
-	p := transfer.Progress{Percent: 42, Rate: "1.2MB/s", ETA: "0:00:05", BytesRaw: "1.2M"}
+	p := transfer.Progress{Percent: 42, Rate: "1.2MB/s", ETA: "0:00:05"}
 	updated, cmd := m.handleEvent(7, transfer.Event{Progress: &p})
 	m = updated.(model)
 	if x := m.findXfer(7); x == nil || x.pct != 42 {
@@ -1396,7 +1396,7 @@ func TestHandleEventRecordsStats(t *testing.T) {
 	m := testModel()
 	m.transfers = []*xfer{{id: 3, label: "f", startedAt: time.Now().Add(-time.Minute)}}
 
-	p := transfer.Progress{Percent: 100, Bytes: 2048, BytesRaw: "2,048"}
+	p := transfer.Progress{Percent: 100, Bytes: 2048}
 	updated, _ := m.handleEvent(3, transfer.Event{Progress: &p})
 	m = updated.(model)
 	if x := m.findXfer(3); x.bytes != 2048 {

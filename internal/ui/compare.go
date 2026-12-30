@@ -10,11 +10,8 @@ import (
 // commonNames returns the set of entry names present in BOTH the remote and the
 // local listing of the currently-open directories. Comparison mode uses it to
 // dim and sink files that exist in both places. Matching is by name only (a name
-// in both panes is "common", regardless of type). Empty unless the local pane is open.
+// in both panes is "common", regardless of type).
 func (m model) commonNames() map[string]bool {
-	if !m.localActive {
-		return nil
-	}
 	remote := make(map[string]bool, len(m.entries))
 	for _, e := range m.entries {
 		remote[e.Name] = true

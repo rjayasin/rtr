@@ -17,64 +17,58 @@ import (
 // Slug is the GitHub owner/repo that release archives are fetched from.
 const Slug = "rjayasin/rtr"
 
-func newUpdater() (*su.Updater, error) {
+// Replaced by tests, which must not reach GitHub or overwrite themselves.
+var (
+	source     su.Source // nil means GitHub
+	executable = os.Executable
+)
+
+// detect looks up the newest published release, nil if there is none.
+func detect(ctx context.Context) (*su.Updater, *su.Release, error) {
 	// Validate downloads against the checksums.txt asset GoReleaser publishes.
-	return su.NewUpdater(su.Config{
+	// NewUpdater only fails on a bad filter, and there are none.
+	up, _ := su.NewUpdater(su.Config{
+		Source:    source,
 		Validator: &su.ChecksumValidator{UniqueFilename: "checksums.txt"},
 	})
+	rel, _, err := up.DetectLatest(ctx, su.ParseSlug(Slug))
+	return up, rel, err
 }
 
 // Latest returns the newest published version and whether it is strictly newer
 // than current. Non-release builds (dev/commit-hash versions) never report an
 // update so local builds aren't nagged.
 func Latest(ctx context.Context, current string) (latest string, newer bool, err error) {
-	up, err := newUpdater()
-	if err != nil {
+	_, rel, err := detect(ctx)
+	if err != nil || rel == nil {
 		return "", false, err
-	}
-	rel, found, err := up.DetectLatest(ctx, su.ParseSlug(Slug))
-	if err != nil {
-		return "", false, err
-	}
-	if !found || rel == nil {
-		return "", false, nil
 	}
 	return rel.Version(), isReleaseVersion(current) && rel.GreaterThan(current), nil
 }
 
 // Apply replaces the running binary with the latest release when it is newer.
 // A non-release build is always updated onto the latest published version.
-// It returns the resulting version and whether the binary was replaced. status,
-// if non-nil, receives human-readable progress messages as each step runs.
+// It returns the resulting version and whether the binary was replaced. status
+// receives human-readable progress messages as each step runs.
 func Apply(ctx context.Context, current string, status func(string)) (version string, updated bool, err error) {
-	report := func(format string, a ...any) {
-		if status != nil {
-			status(fmt.Sprintf(format, a...))
-		}
-	}
-
-	up, err := newUpdater()
+	status(fmt.Sprintf("contacting github.com/%s…", Slug))
+	up, rel, err := detect(ctx)
 	if err != nil {
 		return "", false, err
 	}
-	report("contacting github.com/%s…", Slug)
-	rel, found, err := up.DetectLatest(ctx, su.ParseSlug(Slug))
-	if err != nil {
-		return "", false, err
-	}
-	if !found || rel == nil {
+	if rel == nil {
 		return "", false, fmt.Errorf("no published release found for %s", Slug)
 	}
 	if isReleaseVersion(current) && !rel.GreaterThan(current) {
 		return rel.Version(), false, nil
 	}
 
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
 		return "", false, err
 	}
-	report("latest is %s; downloading %s (%s)…", rel.Version(), rel.AssetName, util.HumanBytes(int64(rel.AssetByteSize)))
-	report("verifying checksum and replacing %s…", exe)
+	status(fmt.Sprintf("latest is %s; downloading %s (%s)…", rel.Version(), rel.AssetName, util.HumanBytes(int64(rel.AssetByteSize))))
+	status(fmt.Sprintf("verifying checksum and replacing %s…", exe))
 	if err := up.UpdateTo(ctx, rel, exe); err != nil {
 		return "", false, err
 	}

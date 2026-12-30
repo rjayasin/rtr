@@ -107,9 +107,6 @@ func renderKeyGroups(groups []keyGroup) []string {
 func (m model) helpBody() []string {
 	groups := m.helpGroups()
 	single := renderKeyGroups(groups)
-	if len(groups) <= 2 {
-		return single
-	}
 	// Split before the group that best balances the two columns' heights.
 	split, best := 1, len(single)
 	for i := 1; i < len(groups); i++ {
@@ -124,17 +121,11 @@ func (m model) helpBody() []string {
 	if leftW+gutter+lipgloss.Width(strings.Join(right, "\n"))+4 > m.width {
 		return single
 	}
-	for len(left) < len(right) {
-		left = append(left, "")
-	}
-	for len(right) < len(left) {
-		right = append(right, "")
-	}
-	body := make([]string, len(left))
 	for i := range left {
-		body[i] = fitLine(left[i], leftW+gutter) + right[i]
+		left[i] = fitLine(left[i], leftW+gutter)
 	}
-	return body
+	return strings.Split(lipgloss.JoinHorizontal(lipgloss.Top,
+		strings.Join(left, "\n"), strings.Join(right, "\n")), "\n")
 }
 
 // helpChrome is the popover's rows around the scrolling body: the border (2),

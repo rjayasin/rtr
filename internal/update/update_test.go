@@ -18,6 +18,7 @@ func TestIsReleaseVersion(t *testing.T) {
 		{"1.2.3-rc1", false},         // any suffix sorts below its own release
 		{"v0.1", false},              // release tags are always three-part
 		{"v1", false},
+		{"1..3", false},
 	}
 	for _, tc := range cases {
 		if got := isReleaseVersion(tc.in); got != tc.want {

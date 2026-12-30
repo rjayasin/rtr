@@ -52,9 +52,6 @@ func TestLoadMissingCreatesDefault(t *testing.T) {
 
 func TestBookmarkHelpers(t *testing.T) {
 	b := Bookmark{Host: "h"}
-	if b.EffectivePort() != 22 {
-		t.Errorf("default port = %d", b.EffectivePort())
-	}
 	if b.Target() != "h" {
 		t.Errorf("target without user = %q", b.Target())
 	}

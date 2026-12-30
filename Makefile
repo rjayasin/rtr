@@ -21,6 +21,12 @@ build:
 test:
 	$(GO) test -race ./...
 
+## cover: run the tests and show how much of each function they cover
+.PHONY: cover
+cover:
+	$(GO) test -coverprofile=cover.out -coverpkg=$$($(GO) list ./... | grep -v sshtest | paste -sd, -) ./...
+	$(GO) tool cover -func=cover.out
+
 ## fuzz: run every fuzz target in turn, for FUZZTIME each (default 30s)
 FUZZTIME ?= 30s
 .PHONY: fuzz
