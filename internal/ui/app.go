@@ -100,11 +100,12 @@ type model struct {
 	barWidth          int // width of an inline transfer bar, label included
 	transfers         []*xfer
 	nextXfer          int
-	transfersPath     string // resume file (transfers.json beside the config)
-	xferLogDir        string // per-transfer rsync log files (transfers/ beside the config)
-	confirmQuit       bool   // showing the "quit with downloads running?" prompt
-	confirmDisconnect bool   // showing the "disconnect from host?" prompt
-	disconnectChoice  int    // selected button in the disconnect prompt: 0=Yes, 1=No
+	transfersPath     string         // resume file (transfers.json beside the config)
+	window            *config.Window // marks this window's transfers in the resume file
+	xferLogDir        string         // per-transfer rsync log files (transfers/ beside the config)
+	confirmQuit       bool           // showing the "quit with downloads running?" prompt
+	confirmDisconnect bool           // showing the "disconnect from host?" prompt
+	disconnectChoice  int            // selected button in the disconnect prompt: 0=Yes, 1=No
 
 	status string
 	err    error
@@ -179,48 +180,43 @@ func New(cfg *config.Config, version string) model {
 	// Restore any transfers that were still running when rtr last exited; Init
 	// re-attaches to those whose detached rsync is still alive and restarts
 	// (resuming via --partial) the rest.
-	if pend, err := config.LoadPendingTransfers(m.transfersPath); err == nil {
-		for _, p := range pend {
-			key := p.ID
-			if key == "" {
-				key = newXferKey() // legacy journal entry from an older rtr
-			}
-			logPath := p.LogPath
-			if logPath == "" {
-				logPath = filepath.Join(m.xferLogDir, key+".log")
-			}
-			m.transfers = append(m.transfers, &xfer{
-				id:            m.nextXfer,
-				key:           key,
-				label:         transferLabel(p.Sources),
-				dest:          p.Dest,
-				upload:        p.Upload,
-				bookmark:      p.Bookmark,
-				sources:       p.Sources,
-				pid:           p.PID,
-				logPath:       logPath,
-				startedAt:     p.StartedAt,
-				cleanupRemove: p.CleanupRemove,
-			})
-			m.nextXfer++
+	var pend []config.PendingTransfer
+	m.window, pend = config.ClaimPendingTransfers(m.transfersPath, m.xferLogDir, newXferKey, m.sweepOrphanLogs)
+	for _, p := range pend {
+		logPath := p.LogPath
+		if logPath == "" {
+			logPath = filepath.Join(m.xferLogDir, p.ID+".log")
 		}
+		m.transfers = append(m.transfers, &xfer{
+			id:            m.nextXfer,
+			key:           p.ID,
+			label:         transferLabel(p.Sources),
+			dest:          p.Dest,
+			upload:        p.Upload,
+			bookmark:      p.Bookmark,
+			sources:       p.Sources,
+			pid:           p.PID,
+			logPath:       logPath,
+			startedAt:     p.StartedAt,
+			cleanupRemove: p.CleanupRemove,
+		})
+		m.nextXfer++
 	}
-	m.sweepOrphanLogs()
 	return m
 }
 
 // sweepOrphanLogs deletes log files in the transfer-log directory that no
 // journaled transfer references — leftovers from a crash or a journal write
 // that never happened.
-func (m model) sweepOrphanLogs() {
+func (m model) sweepOrphanLogs(journaled []config.PendingTransfer) {
 	logs, err := filepath.Glob(filepath.Join(m.xferLogDir, "*.log*")) // and exit files
 	if err != nil {
 		return
 	}
 	inUse := map[string]bool{}
-	for _, x := range m.transfers {
-		inUse[x.logPath] = true
-		inUse[transfer.ExitPath(x.logPath)] = true
+	for _, p := range journaled {
+		inUse[p.LogPath] = true
+		inUse[transfer.ExitPath(p.LogPath)] = true
 	}
 	for _, l := range logs {
 		if !inUse[l] {

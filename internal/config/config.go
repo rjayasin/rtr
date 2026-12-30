@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -113,12 +114,22 @@ func Load(path string) (*Config, error) {
 		}
 		path = p
 	}
+	cfg, err := read(path)
+	if os.IsNotExist(err) {
+		cfg = Default()
+		cfg.path = path
+		return cfg, cfg.Save()
+	}
+	return cfg, err
+}
+
+// read parses the config at path. A missing file satisfies os.IsNotExist.
+func read(path string) (*Config, error) {
 	cfg := Default()
 	cfg.path = path
-
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return cfg, cfg.Save()
+		return nil, err
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
@@ -139,14 +150,23 @@ func (c *Config) applyDefaults() {
 	}
 }
 
+// resolvePath fills in the default location for a config without one.
+func (c *Config) resolvePath() error {
+	if c.path != "" {
+		return nil
+	}
+	p, err := DefaultPath()
+	if err != nil {
+		return err
+	}
+	c.path = p
+	return nil
+}
+
 // Save writes the config back to its path, creating parent directories.
 func (c *Config) Save() error {
-	if c.path == "" {
-		p, err := DefaultPath()
-		if err != nil {
-			return err
-		}
-		c.path = p
+	if err := c.resolvePath(); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
 		return err
@@ -167,19 +187,55 @@ func (c *Config) Save() error {
 	return os.Rename(tmp, c.path) // atomic replace
 }
 
-// Upsert inserts a new bookmark or replaces the one at index i (i < 0 to add).
-func (c *Config) Upsert(i int, b Bookmark) {
-	if i < 0 || i >= len(c.Bookmarks) {
-		c.Bookmarks = append(c.Bookmarks, b)
-		return
-	}
-	c.Bookmarks[i] = b
+// AddBookmark appends b and saves.
+func (c *Config) AddBookmark(b Bookmark) error {
+	return c.updateBookmarks(func(bs []Bookmark) []Bookmark { return append(bs, b) })
 }
 
-// Remove deletes the bookmark at index i if in range.
-func (c *Config) Remove(i int) {
-	if i < 0 || i >= len(c.Bookmarks) {
-		return
+// ReplaceBookmark swaps old for b and saves. If another rtr window has since
+// changed or deleted old, b is added instead, so the edit is not lost.
+func (c *Config) ReplaceBookmark(old, b Bookmark) error {
+	return c.updateBookmarks(func(bs []Bookmark) []Bookmark {
+		if i := slices.Index(bs, old); i >= 0 {
+			bs[i] = b
+			return bs
+		}
+		return append(bs, b)
+	})
+}
+
+// RemoveBookmark deletes b and saves.
+func (c *Config) RemoveBookmark(b Bookmark) error {
+	return c.updateBookmarks(func(bs []Bookmark) []Bookmark {
+		if i := slices.Index(bs, b); i >= 0 {
+			return slices.Delete(bs, i, i+1)
+		}
+		return bs
+	})
+}
+
+// updateBookmarks applies change to the bookmarks as they are on disk now, not
+// as they were at launch, so edits made meanwhile by another rtr window or a
+// text editor are kept. c is left untouched on error.
+func (c *Config) updateBookmarks(change func([]Bookmark) []Bookmark) error {
+	if err := c.resolvePath(); err != nil {
+		return err
 	}
-	c.Bookmarks = append(c.Bookmarks[:i], c.Bookmarks[i+1:]...)
+	if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
+		return err
+	}
+	defer lockDir(filepath.Dir(c.path))()
+
+	next, err := read(c.path)
+	if os.IsNotExist(err) {
+		next = &Config{Rsync: c.Rsync, Bookmarks: slices.Clone(c.Bookmarks), path: c.path}
+	} else if err != nil {
+		return err
+	}
+	next.Bookmarks = change(next.Bookmarks)
+	if err := next.Save(); err != nil {
+		return err
+	}
+	*c = *next
+	return nil
 }

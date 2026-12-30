@@ -114,7 +114,10 @@ func TestStartDetachedOwnSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Stop()
+	defer func() {
+		h.Stop()
+		drainUntilDone(t, h.Events, 5*time.Second) // it writes to dir until then
+	}()
 
 	pgid, err := syscall.Getpgid(h.PID)
 	if err != nil {

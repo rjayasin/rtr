@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -22,6 +24,7 @@ type PendingTransfer struct {
 	PID       int       `json:"pid,omitempty"` // 0 = never spawned / unknown
 	LogPath   string    `json:"log,omitempty"`
 	StartedAt time.Time `json:"started_at,omitempty"`
+	Window    string    `json:"window,omitempty"` // the rtr window showing it; see Window
 
 	// Partial-file cleanup applied if the transfer is cancelled: destination
 	// entries the job newly created. Computed when
@@ -153,4 +156,65 @@ func SavePendingTransfers(path string, ts []PendingTransfer) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// ClaimPendingTransfers registers this window and hands it the transfers that no
+// other open window is showing. Entries without an ID get one from newID. dir
+// holds the transfer logs; sweep is called with every journaled transfer, other
+// windows' included, while none of them can start another.
+func ClaimPendingTransfers(path, dir string, newID func() string, sweep func([]PendingTransfer)) (*Window, []PendingTransfer) {
+	if path == "" {
+		return nil, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, nil
+	}
+	defer lockDir(filepath.Dir(path))()
+
+	stale, _ := filepath.Glob(windowPath(dir, "*"))
+	for _, p := range stale {
+		windowOpen(dir, strings.TrimSuffix(filepath.Base(p), ".window")) // removes it if closed
+	}
+	w, _ := openWindow(dir) // on error others may show these transfers too
+
+	all, err := LoadPendingTransfers(path)
+	if err != nil {
+		return w, nil
+	}
+	var mine []PendingTransfer
+	for i := range all {
+		if windowOpen(dir, all[i].Window) {
+			continue
+		}
+		if all[i].ID == "" {
+			all[i].ID = newID() // from an older rtr
+		}
+		all[i].Window = w.id
+		mine = append(mine, all[i])
+	}
+	if len(mine) > 0 {
+		_ = SavePendingTransfers(path, all)
+	}
+	sweep(all)
+	return w, mine
+}
+
+// Sync records mine as this window's running transfers, leaving those of other
+// windows in place.
+func (w *Window) Sync(path string, mine []PendingTransfer) error {
+	if path == "" || w == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	defer lockDir(filepath.Dir(path))()
+
+	all, _ := LoadPendingTransfers(path) // unreadable: nothing to keep
+	all = slices.DeleteFunc(all, func(p PendingTransfer) bool { return p.Window == w.id })
+	for _, p := range mine {
+		p.Window = w.id
+		all = append(all, p)
+	}
+	return SavePendingTransfers(path, all)
 }

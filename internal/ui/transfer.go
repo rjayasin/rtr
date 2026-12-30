@@ -99,7 +99,7 @@ func (m model) activeTransfers() int {
 
 // persistTransfers writes the still-running transfers to the resume file so
 // rtr can re-attach to (or, if the process died, restart) them on the next
-// launch, and clears it when none remain.
+// launch. Transfers of other open rtr windows are left alone.
 func (m model) persistTransfers() {
 	var pend []config.PendingTransfer
 	for _, x := range m.transfers {
@@ -118,7 +118,7 @@ func (m model) persistTransfers() {
 			CleanupRemove: x.cleanupRemove,
 		})
 	}
-	_ = config.SavePendingTransfers(m.transfersPath, pend)
+	_ = m.window.Sync(m.transfersPath, pend)
 }
 
 func (m model) findXfer(id int) *xfer {
