@@ -35,6 +35,7 @@ func (m model) helpGroups() []keyGroup {
 			{"Bookmarks", []keyHelp{
 				{"↑/↓", "move"},
 				{"enter", "connect"},
+				{"esc", "cancel connecting"},
 				{"n", "new"},
 				{"e", "edit"},
 				{"d", "delete"},
@@ -55,7 +56,7 @@ func (m model) helpGroups() []keyGroup {
 			{"→", "open directory"},
 			{"←", "up a directory"},
 			{"/", "search"},
-			{"r", "refresh"},
+			{"r", "refresh, or reconnect"},
 			{"tab", "next pane"},
 			{"shift+tab", "previous pane"},
 			{"esc", "clear filter, selection, or disconnect"},

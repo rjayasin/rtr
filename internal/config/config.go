@@ -9,9 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/rjayasin/rtr/internal/util"
 )
 
 // Bookmark is a saved remote SSH location to browse and download from.
@@ -34,13 +37,33 @@ func (b Bookmark) EffectivePort() int {
 	return b.Port
 }
 
-// SSHHost is the host name to hand to ssh: Host, or the ssh_config alias for a
-// bookmark that has only that (ssh then resolves it from ~/.ssh/config).
+// SSHHost is the name to hand to ssh, which looks it up in ~/.ssh/config: the
+// alias when there is one, otherwise Host.
 func (b Bookmark) SSHHost() string {
-	if b.Host == "" {
+	if b.SSHAlias != "" {
 		return b.SSHAlias
 	}
 	return b.Host
+}
+
+// SSHArgs are the ssh options carrying the bookmark's own settings, which
+// override ~/.ssh/config. Browsing and rsync both use them, so both reach the
+// same place. The user is separate because rsync passes it as user@host.
+func (b Bookmark) SSHArgs() []string {
+	var args []string
+	if b.SSHAlias != "" && b.Host != "" {
+		args = append(args, "-o", "HostName="+b.Host)
+	}
+	if b.Port != 0 {
+		args = append(args, "-p", strconv.Itoa(b.Port))
+	}
+	if b.Identity != "" {
+		args = append(args, "-i", util.ExpandHome(b.Identity))
+	}
+	if b.JumpHost != "" {
+		args = append(args, "-J", b.JumpHost)
+	}
+	return args
 }
 
 // Target returns the user@host form of the bookmark.
