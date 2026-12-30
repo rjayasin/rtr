@@ -66,6 +66,7 @@ func resolveAlias(b config.Bookmark) config.Bookmark {
 	if b.Host == "" {
 		b.Host = alias
 	}
+	b.Host = unbracket(b.Host)
 	return b
 }
 
@@ -243,7 +244,16 @@ func parseJump(spec string) config.Bookmark {
 			b.Port = n
 		}
 	} else {
-		b.Host = spec
+		b.Host = unbracket(spec)
 	}
 	return b
+}
+
+// unbracket strips the brackets from an IPv6 literal written as "[::1]";
+// net.JoinHostPort adds its own.
+func unbracket(host string) string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return host[1 : len(host)-1]
+	}
+	return host
 }

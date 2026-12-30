@@ -3,6 +3,7 @@ package sshx
 import (
 	"io/fs"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -44,13 +45,24 @@ func Open(b config.Bookmark) (*Session, error) {
 // Home returns a sensible starting directory: the bookmark's RemotePath if set,
 // otherwise the remote working directory (the login home).
 func (s *Session) Home() string {
-	if s.Bookmark.RemotePath != "" {
-		return s.Bookmark.RemotePath
+	return s.Resolve(s.Bookmark.RemotePath)
+}
+
+// Resolve turns a remote path as a user types it into a clean absolute one.
+// SFTP servers don't expand "~", so it and relative paths are resolved here
+// against the remote working directory (the login home).
+func (s *Session) Resolve(p string) string {
+	if path.IsAbs(p) {
+		return path.Clean(p)
 	}
-	if wd, err := s.sftp.Getwd(); err == nil && wd != "" {
-		return wd
+	home := "/"
+	if wd, err := s.sftp.Getwd(); err == nil && path.IsAbs(wd) {
+		home = wd
 	}
-	return "/"
+	if p == "~" {
+		p = ""
+	}
+	return path.Join(home, strings.TrimPrefix(p, "~/"))
 }
 
 // List returns the contents of dir. The order is left unsorted: every caller
@@ -63,6 +75,10 @@ func (s *Session) List(dir string) ([]Entry, error) {
 	}
 	entries := make([]Entry, 0, len(infos))
 	for _, fi := range infos {
+		// The name comes from the server; only accept a direct child of dir.
+		if n := fi.Name(); n == "" || n == "." || n == ".." || strings.Contains(n, "/") {
+			continue
+		}
 		isDir := fi.IsDir()
 		// Resolve symlinks so the user can descend into linked directories.
 		if fi.Mode()&fs.ModeSymlink != 0 {
@@ -105,12 +121,12 @@ func (s *Session) MkdirAll(dir string) error {
 	return s.sftp.MkdirAll(dir)
 }
 
-// Stat returns file info for a remote path. A missing file yields an error
-// satisfying errors.Is(err, fs.ErrNotExist), letting callers tell "absent" apart
-// from other failures — so upload cleanup only ever deletes a path it has
-// confirmed did not already exist.
-func (s *Session) Stat(p string) (fs.FileInfo, error) {
-	return s.sftp.Stat(p)
+// Lstat returns file info for a remote path, without following a symlink. A
+// missing file yields an error satisfying errors.Is(err, fs.ErrNotExist), letting
+// callers tell "absent" apart from other failures — so upload cleanup only ever
+// deletes a path it has confirmed did not already exist.
+func (s *Session) Lstat(p string) (fs.FileInfo, error) {
+	return s.sftp.Lstat(p)
 }
 
 // RemoveAll deletes a remote file or directory tree. It is best-effort cleanup

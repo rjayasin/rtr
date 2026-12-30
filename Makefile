@@ -21,6 +21,16 @@ build:
 test:
 	$(GO) test -race ./...
 
+## fuzz: run every fuzz target in turn, for FUZZTIME each (default 30s)
+FUZZTIME ?= 30s
+.PHONY: fuzz
+fuzz:
+	@set -e; for f in $$(grep -rlE '^func Fuzz' --include='*_test.go' internal); do \
+		for t in $$(sed -nE 's/^func (Fuzz[A-Za-z0-9_]*)\(.*/\1/p' $$f); do \
+			$(GO) test -run '^$$' -fuzz "^$$t\$$" -fuzztime $(FUZZTIME) ./$$(dirname $$f); \
+		done; \
+	done
+
 ## vet: run go vet
 .PHONY: vet
 vet:

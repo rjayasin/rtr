@@ -33,15 +33,37 @@ func sshTransport(b config.Bookmark) string {
 		parts = append(parts, "-p", fmt.Sprintf("%d", p))
 	}
 	if b.Identity != "" {
-		parts = append(parts, "-i", util.ExpandHome(b.Identity))
+		parts = append(parts, "-i", rshQuote(util.ExpandHome(b.Identity)))
 	}
 	if b.JumpHost != "" {
-		parts = append(parts, "-J", b.JumpHost)
+		parts = append(parts, "-J", rshQuote(b.JumpHost))
 	}
 	if len(parts) == 1 {
 		return ""
 	}
 	return strings.Join(parts, " ")
+}
+
+// rshQuote quotes one word of rsync's -e value. rsync splits that value itself:
+// on spaces, honoring quotes, with a doubled quote standing for a literal one.
+func rshQuote(s string) string {
+	if !strings.ContainsAny(s, ` '"`) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// remoteSpec is the user@host:path argument naming p on the bookmark's host. An
+// IPv6 literal is bracketed so rsync doesn't split it at its first colon.
+func remoteSpec(b config.Bookmark, p string) string {
+	host := b.SSHHost()
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	if b.User != "" {
+		host = b.User + "@" + host
+	}
+	return host + ":" + p
 }
 
 // BuildArgs assembles the full rsync argument vector (excluding the binary name).
@@ -69,11 +91,11 @@ func BuildArgs(j Job) []string {
 	if j.Upload {
 		// Local sources copied up into the remote destination directory.
 		args = append(args, j.Sources...)
-		args = append(args, j.Bookmark.Target()+":"+j.RemoteDest)
+		args = append(args, remoteSpec(j.Bookmark, j.RemoteDest))
 		return args
 	}
 	for _, src := range j.Sources {
-		args = append(args, j.Bookmark.Target()+":"+src)
+		args = append(args, remoteSpec(j.Bookmark, src))
 	}
 	args = append(args, j.LocalDest)
 	return args

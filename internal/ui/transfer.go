@@ -144,11 +144,13 @@ func (m *model) dropXfer(id int) {
 	m.transfers = kept
 }
 
-// clearFinished drops completed or cancelled transfers, leaving running ones.
+// clearFinished drops completed transfers, leaving running ones. A cancelled
+// transfer stays until its process is seen to exit, since that is when its
+// partial files are cleaned up.
 func (m *model) clearFinished() {
 	kept := m.transfers[:0]
 	for _, x := range m.transfers {
-		if !x.done && !x.cancelled {
+		if !x.done {
 			kept = append(kept, x)
 		}
 	}
@@ -275,20 +277,28 @@ func rearmCmd(id int, x *xfer) tea.Cmd {
 	return waitEvCmd(id, x.handle.Events)
 }
 
+// globEscaper makes a path match only itself inside a glob pattern.
+var globEscaper = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
 // computeCleanup builds the list of targets to delete if a transfer is
 // cancelled — the top-level destination entries that did not already exist (so a
 // pre-existing file is never destroyed) — plus rsync's temp-file glob for each
 // source. base extracts a source's final element, join builds a destination
 // path, and absent reports whether a target is confirmed not to exist yet; these
 // differ between the local (download) and remote-over-SFTP (upload) cases.
-func computeCleanup(dest string, sources []string, base func(string) string, join func(...string) string, absent func(string) bool) (remove, globs []string) {
+func computeCleanup(dest string, sources []string, base func(string) string, join func(...string) string, absent func(string) bool, glob func(string) ([]string, error)) (remove, globs []string) {
 	for _, s := range sources {
 		b := base(s)
 		target := join(dest, b)
 		if absent(target) {
 			remove = append(remove, target)
 		}
-		globs = append(globs, join(dest, "."+b+".??????"))
+		// A file that already matches (say ".b.backup") isn't rsync's; leaving a
+		// temp file behind beats deleting it, so drop the glob.
+		g := globEscaper.Replace(join(dest, "."+b)) + ".??????"
+		if matches, err := glob(g); err == nil && len(matches) == 0 {
+			globs = append(globs, g)
+		}
 	}
 	return remove, globs
 }
@@ -298,9 +308,9 @@ func computeCleanup(dest string, sources []string, base func(string) string, joi
 // filesystem.
 func cleanupTargets(dest string, sources []string) (remove, globs []string) {
 	return computeCleanup(dest, sources, path.Base, filepath.Join, func(p string) bool {
-		_, err := os.Stat(p)
+		_, err := os.Lstat(p)
 		return errors.Is(err, os.ErrNotExist)
-	})
+	}, filepath.Glob)
 }
 
 // cleanupPartial removes the partial files left by a cancelled transfer.
@@ -320,13 +330,13 @@ func cleanupPartial(x *xfer) {
 // entries to delete if the upload is cancelled — the top-level destination
 // entries that did not already exist (so a pre-existing remote file is never
 // destroyed), plus rsync's temp-file glob for each source. Existence is checked
-// up front, while the session is known-good; a target whose Stat fails for any
+// up front, while the session is known-good; a target whose Lstat fails for any
 // reason other than "not found" is left alone, never queued for deletion.
 func remoteCleanupTargets(s *sshx.Session, dest string, sources []string) (remove, globs []string) {
 	return computeCleanup(dest, sources, filepath.Base, path.Join, func(p string) bool {
-		_, err := s.Stat(p)
+		_, err := s.Lstat(p)
 		return errors.Is(err, os.ErrNotExist)
-	})
+	}, s.Glob)
 }
 
 // remoteCleanupCmd removes, in the background over SFTP, the partial files a
@@ -375,7 +385,7 @@ const minXferBarW = barLabelW + 4
 func (m model) xferLayout() (nameW, barW int) {
 	longest, statsW := 0, 0
 	for _, x := range m.transfers {
-		longest = max(longest, ansi.StringWidth(x.label))
+		longest = max(longest, ansi.StringWidth(util.Printable(x.label)))
 		if !x.done && !x.cancelled {
 			statsW = max(statsW, ansi.StringWidth(m.xferStats(x)))
 		}
@@ -452,7 +462,7 @@ func (m model) transfersView() string {
 		if x.upload {
 			dir = dimStyle.Render("↑ ")
 		}
-		name := padRight(truncateMiddle(x.label, nw), nw)
+		name := padRight(truncateMiddle(util.Printable(x.label), nw), nw)
 		var right string
 		switch {
 		case x.cancelled:
@@ -462,9 +472,9 @@ func (m model) transfersView() string {
 			if x.last != "" {
 				detail = x.last
 			}
-			right = errStyle.Render("✗") + " " + dimStyle.Render(truncate(detail, 44))
+			right = errStyle.Render("✗") + " " + dimStyle.Render(ansi.Truncate(util.Printable(detail), 44, "…"))
 		case x.done:
-			right = okStyle.Render("✓") + " " + dimStyle.Render("→ "+x.dest+x.doneStats())
+			right = okStyle.Render("✓") + " " + dimStyle.Render("→ "+util.Printable(x.dest)+x.doneStats())
 		default:
 			// The bar renders its own percentage; only append rate/ETA.
 			right = renderBar(bw, x.pct)
@@ -499,7 +509,7 @@ func (m model) quitConfirmBox() string {
 func (m model) disconnectConfirmBox() string {
 	host := "this host"
 	if m.session != nil {
-		host = m.session.Bookmark.Label()
+		host = util.Printable(m.session.Bookmark.Label())
 	}
 	buttons := choiceButton("Yes", m.disconnectChoice == 0) +
 		"     " + choiceButton("No", m.disconnectChoice == 1)
@@ -557,7 +567,7 @@ func (m model) destPopover() string {
 	// user sees exactly what will be transferred.
 	names := make([]string, len(m.pendingSources))
 	for i, s := range m.pendingSources {
-		names[i] = path.Base(s)
+		names[i] = util.Printable(path.Base(s))
 	}
 
 	second := dimStyle.Render("Save to:")
@@ -565,7 +575,7 @@ func (m model) destPopover() string {
 		second = dimStyle.Render("Upload to:")
 	}
 	if m.err != nil {
-		second = errStyle.Render(m.err.Error())
+		second = errStyle.Render(util.Printable(m.err.Error()))
 	}
 	input := m.destInput.View()
 	help := helpStyle.Render("enter start • esc cancel")
@@ -627,6 +637,10 @@ func overlayLine(bg, fg string, x, fgW int) string {
 		leftPart += strings.Repeat(" ", x-w) // pad short rows out to the box
 	}
 	rightPart := ansi.TruncateLeft(bg, x+fgW, "")
+	if room := max(ansi.StringWidth(bg)-x-fgW, 0); ansi.StringWidth(rightPart) > room {
+		// The box ends halfway through a wide character: blank its other half.
+		rightPart = " " + ansi.TruncateLeft(bg, x+fgW+1, "")
+	}
 	return leftPart + ansiReset + fg + ansiReset + rightPart
 }
 
@@ -662,16 +676,8 @@ func countLabel(n int) string {
 	return fmt.Sprintf("%d items", n)
 }
 
-func truncate(s string, w int) string {
-	r := []rune(s)
-	if w <= 1 || len(r) <= w {
-		return s
-	}
-	return string(r[:w-1]) + "…"
-}
-
 func padRight(s string, w int) string {
-	if n := w - len([]rune(s)); n > 0 {
+	if n := w - ansi.StringWidth(s); n > 0 {
 		return s + strings.Repeat(" ", n)
 	}
 	return s

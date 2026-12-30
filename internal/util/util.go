@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 )
 
 // HumanBytes renders a byte count compactly: a bare "512B" below 1 KiB,
@@ -22,6 +23,22 @@ func HumanBytes(n int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f%c", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// Printable makes untrusted text (remote file names, server errors, rsync
+// output) safe to draw on one terminal row. Whitespace controls become spaces;
+// other control characters and invalid UTF-8 become U+FFFD, so a file name can
+// neither break the layout nor smuggle in an escape sequence.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			return ' '
+		case unicode.IsControl(r):
+			return unicode.ReplacementChar
+		}
+		return r // invalid bytes already decode to U+FFFD
+	}, s)
 }
 
 // ExpandHome expands a leading "~" or "~/" to the user's home directory. The

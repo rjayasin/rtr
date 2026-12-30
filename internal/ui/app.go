@@ -238,6 +238,7 @@ type connectedMsg struct {
 }
 
 type listedMsg struct {
+	session *sshx.Session // listing's connection; a reply from an old one is ignored
 	dir     string
 	entries []sshx.Entry
 }
@@ -266,7 +267,12 @@ type sizeMsg struct {
 // updateAvailableMsg reports that a newer rtr release exists.
 type updateAvailableMsg struct{ latest string }
 
-type errMsg struct{ err error }
+// errMsg reports a failed connect or listing. session is set for a listing, so
+// a late failure from a closed connection can be ignored.
+type errMsg struct {
+	err     error
+	session *sshx.Session
+}
 
 // cancelledLinger is how long a cancelled transfer stays visible in the panel
 // before it is removed automatically.
@@ -278,13 +284,13 @@ func connectCmd(b config.Bookmark) tea.Cmd {
 	return func() tea.Msg {
 		s, err := sshx.Open(b)
 		if err != nil {
-			return errMsg{err}
+			return errMsg{err: err}
 		}
 		dir := s.Home()
 		entries, err := s.List(dir)
 		if err != nil {
 			s.Close()
-			return errMsg{err}
+			return errMsg{err: err}
 		}
 		return connectedMsg{session: s, dir: dir, entries: entries}
 	}
@@ -294,9 +300,9 @@ func listCmd(s *sshx.Session, dir string) tea.Cmd {
 	return func() tea.Msg {
 		entries, err := s.List(dir)
 		if err != nil {
-			return errMsg{err}
+			return errMsg{err, s}
 		}
-		return listedMsg{dir: dir, entries: entries}
+		return listedMsg{session: s, dir: dir, entries: entries}
 	}
 }
 
@@ -418,6 +424,7 @@ func (m model) Init() tea.Cmd {
 		if transfer.Alive(x.pid, m.cfg.Rsync.Binary) {
 			cmds = append(cmds, attachCmd(x.id, x.job(m.cfg.Rsync), x.pid, x.logPath))
 		} else {
+			x.pid = 0 // dead, and possibly reused: cancelling must not signal it
 			cmds = append(cmds, startCmd(x.id, x.job(m.cfg.Rsync), x.logPath))
 		}
 	}
@@ -430,6 +437,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.barWidth = clamp(msg.Width/3, 20, 40) // compact inline bars
 		m.destInput.Width = clamp(msg.Width/2, 10, 60)
+		// Long queries scroll within the row: 2 = prompt and trailing cursor.
+		for _, in := range []*textinput.Model{&m.searchInput, &m.localSearchInput} {
+			pos := in.Position()
+			in.Width = max(msg.Width-2, 1)
+			// textinput only re-scrolls when the cursor leaves its old window, so
+			// jump to the end and back to fit the text to the new width.
+			in.CursorEnd()
+			in.SetCursor(pos)
+		}
 		return m, nil
 
 	case spinner.TickMsg:
@@ -449,11 +465,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case errMsg:
+		if msg.session != nil && msg.session != m.session {
+			return m, nil
+		}
 		m.err = msg.err
 		m.connecting = false
 		return m, nil
 
 	case connectedMsg:
+		m.closeSession() // normally none; never leak a live connection
 		m.session = msg.session
 		m.cwd = msg.dir
 		m.entries = msg.entries
@@ -474,6 +494,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case listedMsg:
+		if msg.session != m.session {
+			return m, nil
+		}
 		prev := m.cwd
 		if prev != msg.dir {
 			m.scrollMem[prev] = m.brOffset // remember where we were, to restore on return
@@ -481,6 +504,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cwd = msg.dir
 		m.entries = msg.entries
 		sortEntries(m.entries, m.sortMode)
+		m.pruneSelection()
 		m.clearSearch()
 		m.brCursor, m.brOffset = 0, 0
 		// When stepping up a level, land the cursor on the directory we came
@@ -509,6 +533,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Journal the pid right away so a quit (or crash) from this moment on
 			// can re-attach to the process on the next launch.
 			m.persistTransfers()
+			if x.cancelled {
+				// Cancelled while rsync was still being spawned, so there was no
+				// process to kill yet.
+				_ = msg.handle.Kill()
+			}
 			return m, waitEvCmd(msg.id, msg.handle.Events)
 		}
 		msg.handle.Kill() // transfer was cleared before it started; stop the process
