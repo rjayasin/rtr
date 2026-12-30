@@ -15,7 +15,7 @@ rtr needs `rsync` and `ssh` on your `PATH`.
 
 Download a prebuilt binary for your OS/arch from the
 [latest release](https://github.com/rjayasin/rtr/releases/latest), or build from
-source (requires Go 1.23+):
+source (requires Go 1.26.5+):
 
 ```sh
 go install github.com/rjayasin/rtr@latest
