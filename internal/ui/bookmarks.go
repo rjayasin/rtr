@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/rjayasin/rtr/internal/config"
+	"github.com/rjayasin/rtr/internal/util"
 )
 
 // ── Bookmarks list ──────────────────────────────────────────────────
@@ -48,7 +49,7 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "enter":
-		if len(m.cfg.Bookmarks) > 0 {
+		if len(m.cfg.Bookmarks) > 0 && !m.connecting {
 			m.connecting = true
 			m.err = nil
 			b := m.cfg.Bookmarks[m.bmCursor]
@@ -72,20 +73,20 @@ func (m model) viewBookmarks() string {
 	}
 	for i, bm := range m.cfg.Bookmarks {
 		cursor := "  "
-		line := fmt.Sprintf("%-22s %s", bm.Label(), dimStyle.Render(bm.Target()+":"+orDefault(bm.RemotePath, "~")))
+		line := fmt.Sprintf("%-22s %s", util.Printable(bm.Label()), dimStyle.Render(util.Printable(bm.Target()+":"+orDefault(bm.RemotePath, "~"))))
 		if i == m.bmCursor && m.focus == focusFiles {
 			cursor = cursorStyle.Render("▸ ")
-			line = cursorStyle.Render(fmt.Sprintf("%-22s ", bm.Label())) + dimStyle.Render(bm.Target()+":"+orDefault(bm.RemotePath, "~"))
+			line = cursorStyle.Render(fmt.Sprintf("%-22s ", util.Printable(bm.Label()))) + dimStyle.Render(util.Printable(bm.Target()+":"+orDefault(bm.RemotePath, "~")))
 		}
 		fmt.Fprintf(&b, "%s%s\n", cursor, line)
 	}
 
 	b.WriteString("\n")
 	if m.connecting {
-		fmt.Fprintf(&b, "%s %s\n", m.spinner.View(), m.status)
+		fmt.Fprintf(&b, "%s %s\n", m.spinner.View(), util.Printable(m.status))
 	}
 	if m.err != nil {
-		fmt.Fprintf(&b, "%s%s\n", errStyle.Render("error: "), m.err.Error())
+		fmt.Fprintf(&b, "%s%s\n", errStyle.Render("error: "), util.Printable(m.err.Error()))
 	}
 	if panel := m.transfersView(); panel != "" {
 		fmt.Fprintf(&b, "%s\n%s\n", dividerLine(m.width), panel)
@@ -205,7 +206,7 @@ func (m model) viewForm() string {
 	}
 	b.WriteString("\n")
 	if m.err != nil {
-		fmt.Fprintf(&b, "%s%s\n\n", errStyle.Render("error: "), m.err.Error())
+		fmt.Fprintf(&b, "%s%s\n\n", errStyle.Render("error: "), util.Printable(m.err.Error()))
 	}
 	b.WriteString(helpStyle.Render(helpForm))
 	return b.String()

@@ -33,12 +33,21 @@ func (b Bookmark) EffectivePort() int {
 	return b.Port
 }
 
-// Target returns the user@host form used in rsync sources and ssh targets.
+// SSHHost is the host name to hand to ssh: Host, or the ssh_config alias for a
+// bookmark that has only that (ssh then resolves it from ~/.ssh/config).
+func (b Bookmark) SSHHost() string {
+	if b.Host == "" {
+		return b.SSHAlias
+	}
+	return b.Host
+}
+
+// Target returns the user@host form of the bookmark.
 func (b Bookmark) Target() string {
 	if b.User == "" {
-		return b.Host
+		return b.SSHHost()
 	}
-	return b.User + "@" + b.Host
+	return b.User + "@" + b.SSHHost()
 }
 
 // Label is the display name for a bookmark, falling back to its target.
