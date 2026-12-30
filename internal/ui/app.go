@@ -89,10 +89,12 @@ type model struct {
 	helpScroll int
 
 	// local file pane (toggled with `l`): a read-only view of the local
-	// directory rtr was launched from, shown split beside the remote list — to
-	// its right, or to its left once `L` swaps them (localLeft).
+	// directory rtr was launched from, shown split with the remote list — to
+	// its right, or to its left once `L` swaps them (localLeft). `h` stacks the
+	// two instead (stacked), where localLeft puts the local pane on top.
 	localActive       bool
 	localLeft         bool
+	stacked           bool
 	localCwd          string
 	localName         string // heads the local pane: this machine's short hostname
 	localEntries      []localEntry
@@ -767,7 +769,7 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 
-	// The keys popover is modal: ↑/↓ scroll it, ? or esc (or q) closes it,
+	// The keys popover is modal: ↑/↓ scroll it, esc closes it,
 	// ctrl+c still quits, and every other key is swallowed so nothing changes
 	// behind it.
 	if m.showHelp && ks != "ctrl+c" {
@@ -776,7 +778,7 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 			m.scrollHelp(-1)
 		case "down", "j":
 			m.scrollHelp(1)
-		case "?", "esc", "q", "enter":
+		case "esc":
 			m.showHelp = false
 		}
 		return m, nil, true
@@ -813,15 +815,21 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		return m.toggleLocal(), nil, true
 	}
 
-	if ks == "L" && m.screen == screenBrowser {
-		// Swap which side the local pane sits on. If it is closed, open it so the
-		// swap shows, but leave focus where it is.
-		m.localLeft = !m.localLeft
+	if (ks == "L" || ks == "h") && m.screen == screenBrowser {
+		// L swaps the two panes' places; h switches between side by side and
+		// stacked. If the local pane is closed, open it so the change shows, but
+		// leave focus where it is.
+		if ks == "L" {
+			m.localLeft = !m.localLeft
+		} else {
+			m.stacked = !m.stacked
+		}
 		if !m.localActive {
 			focus := m.focus
 			m = m.toggleLocal()
 			m.focus = focus
 		}
+		m.refitPanes()
 		return m, nil, true
 	}
 
@@ -855,8 +863,8 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 
 // focusCycle is the ordered set of panes tab (and shift+tab, in reverse)
 // rotates through, given what is currently visible: the remote list and the
-// local pane (when open) in their left-to-right order on screen, then the
-// transfers panel (when any transfers exist).
+// local pane (when open) in their order on screen (left to right, or top to
+// bottom when stacked), then the transfers panel (when any transfers exist).
 func (m model) focusCycle() []focusArea {
 	cycle := []focusArea{focusFiles}
 	if m.screen == screenBrowser && m.localActive {

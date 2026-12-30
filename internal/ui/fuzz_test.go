@@ -26,7 +26,7 @@ var fuzzKeys = []tea.KeyMsg{
 	{Type: tea.KeyBackspace}, {Type: tea.KeyCtrlC}, {Type: tea.KeySpace, Runes: []rune(" ")},
 }
 
-const fuzzRunes = "/?~.xactnsrlLqyNdej世"
+const fuzzRunes = "/?~.xactnsrlLqyNdejh世"
 
 var fuzzNames = []string{
 	"a", "b.txt", ".hidden", "世界世界世界世界世界世界.txt", "e\u0301\u0301", "👩‍👩‍👧 family",

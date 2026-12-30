@@ -167,8 +167,8 @@ func TestCursorScrolls(t *testing.T) {
 		t.Errorf("local up: cursor %d, offset %d", a.localCursor, a.localOffset)
 	}
 	a.keys("esc")
-	if a.localActive || a.focus != focusFiles {
-		t.Error("esc should close the local pane")
+	if !a.localActive || a.focus != focusLocal || a.confirmDisconnect {
+		t.Error("esc with nothing to clear should leave the local pane alone")
 	}
 }
 
@@ -213,13 +213,22 @@ func TestLocalPathSize(t *testing.T) {
 }
 
 // → checks a file, as x does; without a connection nothing can be uploaded.
+// → only opens directories, backspace does nothing, and uploading needs a
+// connection.
 func TestRightAndEnterOnFiles(t *testing.T) {
 	a := browser(t)
+	cwd := a.cwd
 	a.keys("right")
-	if len(a.selected) != 1 {
-		t.Errorf("selected = %v", a.selected)
+	a.send(tea.KeyMsg{Type: tea.KeyBackspace})
+	a.keys("l", "right")
+	a.send(tea.KeyMsg{Type: tea.KeyBackspace})
+	if len(a.selected)+len(a.localSelected) != 0 {
+		t.Errorf("→ selected a file: remote %v, local %v", a.selected, a.localSelected)
 	}
-	a.keys("l", "enter")
+	if a.cwd != cwd || a.localCwd != a.startDir {
+		t.Errorf("backspace moved to %q, %q", a.cwd, a.localCwd)
+	}
+	a.keys("enter")
 	if a.destActive {
 		t.Error("upload offered without a connection")
 	}

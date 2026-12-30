@@ -2,8 +2,10 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1442,7 +1444,7 @@ func TestHelpPopover(t *testing.T) {
 		t.Fatal("? should open the keys popover")
 	}
 	v := ansi.Strip(m.View())
-	for _, want := range []string{"Keys", "swap remote and local panes", "download (remote) / upload (local)", "cancel highlighted", "? or esc to close"} {
+	for _, want := range []string{"Keys", "swap remote and local panes", "download (remote) / upload (local)", "cancel highlighted", "esc to close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("browser keys popover missing %q", want)
 		}
@@ -1461,11 +1463,15 @@ func TestHelpPopover(t *testing.T) {
 		t.Errorf("keys should be swallowed while the popover is open (help=%v hidden=%v)", m.showHelp, m.showHidden)
 	}
 
-	m = press(m, "?")
-	if m.showHelp {
-		t.Error("second ? should close the popover")
+	for _, msg := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune("?")}, {Type: tea.KeyRunes, Runes: []rune("q")}, {Type: tea.KeyEnter},
+	} {
+		u, cmd := m.Update(msg)
+		m = u.(model)
+		if !m.showHelp || cmd != nil {
+			t.Errorf("%s should do nothing while the popover is open", msg)
+		}
 	}
-	m = press(m, "?")
 	m = press(m, "esc")
 	if m.showHelp {
 		t.Error("esc should close the popover")
@@ -1479,7 +1485,7 @@ func TestHelpPopover(t *testing.T) {
 	m.screen = screenBookmarks
 	m = press(m, "?")
 	v = ansi.Strip(m.View())
-	for _, want := range []string{"connect", "delete", "? or esc to close"} {
+	for _, want := range []string{"connect", "delete", "esc to close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("bookmarks keys popover missing %q", want)
 		}
@@ -1532,7 +1538,7 @@ func TestHelpPopoverScrolls(t *testing.T) {
 	}
 
 	// Reopening starts from the top again.
-	m = press(m, "?")
+	m = press(m, "esc")
 	m = press(m, "?")
 	if m.helpScroll != 0 {
 		t.Errorf("reopened popover should start at the top, scroll = %d", m.helpScroll)
@@ -1541,7 +1547,7 @@ func TestHelpPopoverScrolls(t *testing.T) {
 	// Toggles say what the key does, not their current state.
 	u, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	v = ansi.Strip(u.(model).View())
-	for _, want := range []string{"toggle hidden files", "toggle local pane", "toggle compare", "toggle keys"} {
+	for _, want := range []string{"toggle hidden files", "toggle local pane", "toggle compare"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("keys popover missing %q", want)
 		}
@@ -1752,6 +1758,104 @@ func TestCompactETA(t *testing.T) {
 	} {
 		if got := compactETA(in); got != want {
 			t.Errorf("compactETA(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// h stacks the panes, L swaps them in that layout too, and neither changes the
+// height of the view.
+func TestStackPanes(t *testing.T) {
+	m := testModel()
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = u.(model)
+	m.screen = screenBrowser
+	m.cwd = "/volume1"
+	m.entries = []sshx.Entry{{Name: "remote-only.txt", Path: "/volume1/remote-only.txt"}}
+	m.startDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(m.startDir, "local-only.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// check asserts which line each listing starts on.
+	check := func(step string, local, remote int) {
+		t.Helper()
+		lines := strings.Split(ansi.Strip(m.viewBrowser()), "\n")
+		if len(lines) != m.height {
+			t.Errorf("%s: view is %d lines, want %d", step, len(lines), m.height)
+		}
+		has := func(name string) int {
+			return slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, name) })
+		}
+		if l, r := has("local-only.txt"), has("remote-only.txt"); l != local || r != remote {
+			t.Errorf("%s: local on line %d, remote on line %d; want %d, %d", step, l, r, local, remote)
+		}
+	}
+
+	m = press(m, "h")
+	if !m.localActive || m.focus != focusFiles {
+		t.Fatalf("h should open the local pane and leave focus alone (active=%v focus=%v)", m.localActive, m.focus)
+	}
+	if m.cwd != "/volume1" {
+		t.Errorf("h should not navigate, cwd = %q", m.cwd)
+	}
+	check("stacked", 14, 1) // header, 11 rows, divider, header
+	m = press(m, "L")
+	check("stacked and swapped", 1, 14)
+	if got := m.focusCycle(); got[0] != focusLocal {
+		t.Errorf("tab order should start at the top pane, local; got %v", got)
+	}
+	m = press(m, "h")
+	check("side by side, still swapped", 2, 2)
+	line := strings.Split(ansi.Strip(m.viewBrowser()), "\n")[2]
+	if strings.Index(line, "local-only.txt") > strings.Index(line, "remote-only.txt") {
+		t.Errorf("the swap should survive unstacking: %q", line)
+	}
+	m = press(m, "h")
+	m = press(m, "L")
+	check("stacked, swapped back", 14, 1)
+
+	m.focus = focusLocal
+	dir := m.localCwd
+	m = press(m, "h")
+	if m.stacked || m.localCwd != dir {
+		t.Errorf("h from the local pane should only unstack (stacked=%v, cwd %q)", m.stacked, m.localCwd)
+	}
+}
+
+// Stacking halves each listing: the cursors stay in view, and going back to the
+// taller layout refills it.
+func TestStackPanesScroll(t *testing.T) {
+	m := testModel()
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24}) // 22 rows, 11+10 stacked
+	m = u.(model)
+	m.screen = screenBrowser
+	m.cwd = "/d"
+	m.startDir = t.TempDir()
+	for i := range 20 {
+		n := fmt.Sprintf("r%02d", i)
+		m.entries = append(m.entries, sshx.Entry{Name: n, Path: "/d/" + n})
+		if err := os.WriteFile(filepath.Join(m.startDir, fmt.Sprintf("l%02d", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m = press(m, "l")
+	m.localSort = sortNameAsc
+	m.resortLocal()
+	m.brCursor, m.localCursor = 19, 19
+
+	for _, k := range []string{"h", "L"} {
+		m = press(m, k)
+		v := ansi.Strip(m.viewBrowser())
+		if !strings.Contains(v, "r19") || !strings.Contains(v, "l19") {
+			t.Errorf("both cursors should be in view after %s:\n%s", k, v)
+		}
+		if strings.Contains(v, "r00") || strings.Contains(v, "l00") {
+			t.Errorf("both lists should have scrolled after %s:\n%s", k, v)
+		}
+	}
+	for _, k := range []string{"h", "l"} { // unstack; or close the local pane
+		n := press(m, k)
+		if v := ansi.Strip(n.viewBrowser()); !strings.Contains(v, "r00") || !strings.Contains(v, "r19") {
+			t.Errorf("the whole list fits again after %s, so all of it should show:\n%s", k, v)
 		}
 	}
 }
