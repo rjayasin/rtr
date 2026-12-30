@@ -5,6 +5,7 @@
 package sshx
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -157,12 +158,28 @@ func hostKeyConfig(path, addr string) (ssh.HostKeyCallback, []string, error) {
 }
 
 func appendKnownHost(path, hostname string, remote net.Addr, key ssh.PublicKey) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return knownhosts.WriteKnownHost(f, hostname, remote, key)
+	var line bytes.Buffer
+	if fi, err := f.Stat(); err == nil && fi.Size() > 0 {
+		// Without a final newline the new entry would run into the last one,
+		// making the whole file unreadable.
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, fi.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			line.WriteByte('\n')
+		}
+	}
+	if err := knownhosts.WriteKnownHost(&line, hostname, remote, key); err != nil {
+		return err
+	}
+	_, err = f.Write(line.Bytes())
+	return err
 }
 
 // clientConfig builds the SSH client config. The returned cleanup releases the

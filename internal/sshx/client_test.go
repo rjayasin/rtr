@@ -1,10 +1,16 @@
 package sshx
 
 import (
+	"crypto/ed25519"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/kevinburke/ssh_config"
 	"github.com/rjayasin/rtr/internal/config"
+	"github.com/skeema/knownhosts"
+	"golang.org/x/crypto/ssh"
 )
 
 // resolveAlias must not adopt ssh_config's *default* IdentityFile
@@ -45,6 +51,35 @@ func TestParseJump(t *testing.T) {
 		}
 		if got := b.EffectivePort(); got != tc.effPort {
 			t.Errorf("parseJump(%q).EffectivePort() = %d, want %d", tc.spec, got, tc.effPort)
+		}
+	}
+}
+
+// A known_hosts file without a final newline must stay readable after a new
+// host is trusted.
+func TestAppendKnownHostNoFinalNewline(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(path, []byte(knownhosts.Line([]string{"old.example"}, key)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendKnownHost(path, "new.example:22", &net.TCPAddr{}, key); err != nil {
+		t.Fatal(err)
+	}
+	db, err := knownhosts.NewDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{"old.example:22", "new.example:22"} {
+		if len(db.HostKeys(h)) != 1 {
+			t.Errorf("%s: no key found", h)
 		}
 	}
 }
