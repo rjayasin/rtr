@@ -1859,3 +1859,55 @@ func TestStackPanesScroll(t *testing.T) {
 		}
 	}
 }
+
+// TestStackPanesNarrow covers the layout a narrow window picks by itself, and h
+// overriding it.
+func TestStackPanesNarrow(t *testing.T) {
+	resize := func(m model, w int) model {
+		u, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: 24})
+		return u.(model)
+	}
+	m := resize(testModel(), 45)
+	m.screen = screenBrowser
+	m.cwd = "/d"
+	m.startDir = t.TempDir()
+	for i := range 20 {
+		n := fmt.Sprintf("r%02d", i)
+		m.entries = append(m.entries, sshx.Entry{Name: n, Path: "/d/" + n})
+	}
+	check := func(step string, m model, stacked bool) {
+		t.Helper()
+		v := ansi.Strip(m.viewBrowser())
+		if !m.localActive || strings.Contains(v, " │ ") == stacked {
+			t.Errorf("%s: want stacked=%v, local pane open:\n%s", step, stacked, v)
+		}
+		if n := strings.Count(v, "\n") + 1; n != m.height {
+			t.Errorf("%s: view is %d lines, want %d", step, n, m.height)
+		}
+	}
+
+	check("h on a closed pane", press(m, "h"), true)
+
+	m = press(m, "l")
+	check("narrow", m, true)
+	check("79 columns", resize(m, narrowWidth-1), true)
+	check("80 columns", resize(m, narrowWidth), false)
+	check("back to narrow", resize(resize(m, 100), 45), true)
+
+	// Widening unstacks the panes, which makes them taller: no blank rows.
+	m.brCursor = 19
+	m.clampScroll()
+	if v := ansi.Strip(resize(m, 100).viewBrowser()); !strings.Contains(v, "r00") || !strings.Contains(v, "r19") {
+		t.Errorf("the whole list fits once unstacked, so all of it should show:\n%s", v)
+	}
+
+	// An explicit choice holds at every width.
+	side := press(m, "h")
+	check("h unstacks", side, false)
+	check("unstacked, wide", resize(side, 100), false)
+	check("unstacked, narrow again", resize(resize(side, 100), 45), false)
+	stacked := press(resize(m, 100), "h")
+	check("h stacks when wide", stacked, true)
+	check("stacked, narrow", resize(stacked, 45), true)
+	check("stacked, wide again", resize(resize(stacked, 45), 100), true)
+}
