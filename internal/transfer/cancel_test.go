@@ -48,7 +48,7 @@ func drainUntilDone(t *testing.T, ch <-chan Event, timeout time.Duration) Event 
 
 // Killing a transfer must stop rsync's forked children too, not just the main
 // process. A fake "rsync" forks a worker that keeps appending to a file and the
-// parent waits on it. With Setsid, pid == pgid, so Handle.Kill's group kill
+// parent waits on it. With Setsid, pid == pgid, so Handle.Stop's group kill
 // takes down the worker as well.
 func TestKillStopsChildProcesses(t *testing.T) {
 	dir := t.TempDir()
@@ -66,9 +66,7 @@ func TestKillStopsChildProcesses(t *testing.T) {
 	}
 
 	time.Sleep(400 * time.Millisecond) // let the worker append a few lines
-	if err := h.Kill(); err != nil {   // like pressing `c` in the transfers panel
-		t.Fatal(err)
-	}
+	h.Stop()                           // like pressing `c` in the transfers panel
 	drainUntilDone(t, h.Events, 5*time.Second)
 
 	before := countLines(t, marker)
@@ -76,6 +74,28 @@ func TestKillStopsChildProcesses(t *testing.T) {
 	after := countLines(t, marker)
 	if after != before {
 		t.Errorf("worker kept running after kill: %d -> %d lines", before, after)
+	}
+}
+
+// A process that ignores SIGTERM is killed once the grace period is over.
+func TestStopKillsAfterGrace(t *testing.T) {
+	old := stopGrace
+	stopGrace = 200 * time.Millisecond
+	t.Cleanup(func() { stopGrace = old })
+
+	dir := t.TempDir()
+	script := filepath.Join(dir, "stubborn.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntrap '' TERM\necho ready\nwhile :; do sleep 0.1; done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h, err := StartDetached(Job{Cfg: config.RsyncConfig{Binary: script}}, filepath.Join(dir, "xfer.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.Events // "ready": the trap is set
+	h.Stop()
+	if ev := drainUntilDone(t, h.Events, 5*time.Second); ev.Err == nil {
+		t.Error("a killed transfer should end with an error")
 	}
 }
 
@@ -94,7 +114,10 @@ func TestStartDetachedOwnSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Kill()
+	defer func() {
+		h.Stop()
+		drainUntilDone(t, h.Events, 5*time.Second) // it writes in dir until then
+	}()
 
 	pgid, err := syscall.Getpgid(h.PID)
 	if err != nil {

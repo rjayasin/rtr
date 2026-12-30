@@ -201,7 +201,6 @@ func New(cfg *config.Config, version string) model {
 				logPath:       logPath,
 				startedAt:     p.StartedAt,
 				cleanupRemove: p.CleanupRemove,
-				cleanupGlobs:  p.CleanupGlobs,
 			})
 			m.nextXfer++
 		}
@@ -214,13 +213,14 @@ func New(cfg *config.Config, version string) model {
 // journaled transfer references — leftovers from a crash or a journal write
 // that never happened.
 func (m model) sweepOrphanLogs() {
-	logs, err := filepath.Glob(filepath.Join(m.xferLogDir, "*.log"))
+	logs, err := filepath.Glob(filepath.Join(m.xferLogDir, "*.log*")) // and exit files
 	if err != nil {
 		return
 	}
 	inUse := map[string]bool{}
 	for _, x := range m.transfers {
 		inUse[x.logPath] = true
+		inUse[transfer.ExitPath(x.logPath)] = true
 	}
 	for _, l := range logs {
 		if !inUse[l] {
@@ -241,6 +241,7 @@ type listedMsg struct {
 	session *sshx.Session // listing's connection; a reply from an old one is ignored
 	dir     string
 	entries []sshx.Entry
+	refresh bool // re-reads the current directory rather than navigating
 }
 
 type startedMsg struct {
@@ -303,6 +304,20 @@ func listCmd(s *sshx.Session, dir string) tea.Cmd {
 			return errMsg{err, s}
 		}
 		return listedMsg{session: s, dir: dir, entries: entries}
+	}
+}
+
+// refreshCmd re-lists the directory already open. Its reply updates the listing
+// in place, and is dropped if the user has moved elsewhere by then.
+func refreshCmd(s *sshx.Session, dir string) tea.Cmd {
+	list := listCmd(s, dir)
+	return func() tea.Msg {
+		msg := list()
+		if l, ok := msg.(listedMsg); ok {
+			l.refresh = true
+			return l
+		}
+		return msg
 	}
 }
 
@@ -423,8 +438,13 @@ func (m model) Init() tea.Cmd {
 	for _, x := range m.transfers { // resume transfers restored in New
 		if transfer.Alive(x.pid, m.cfg.Rsync.Binary) {
 			cmds = append(cmds, attachCmd(x.id, x.job(m.cfg.Rsync), x.pid, x.logPath))
+			continue
+		}
+		x.pid = 0 // dead, and possibly reused: cancelling must not signal it
+		if code, _, ok := transfer.ExitStatus(x.logPath); ok && code == 0 {
+			// It finished while rtr was closed: show it as done, don't rerun it.
+			cmds = append(cmds, attachCmd(x.id, x.job(m.cfg.Rsync), 0, x.logPath))
 		} else {
-			x.pid = 0 // dead, and possibly reused: cancelling must not signal it
 			cmds = append(cmds, startCmd(x.id, x.job(m.cfg.Rsync), x.logPath))
 		}
 	}
@@ -497,6 +517,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.session != m.session {
 			return m, nil
 		}
+		if msg.refresh {
+			if msg.dir == m.cwd {
+				m.refreshEntries(msg.entries)
+			}
+			return m, nil
+		}
 		prev := m.cwd
 		if prev != msg.dir {
 			m.scrollMem[prev] = m.brOffset // remember where we were, to restore on return
@@ -536,11 +562,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if x.cancelled {
 				// Cancelled while rsync was still being spawned, so there was no
 				// process to kill yet.
-				_ = msg.handle.Kill()
+				msg.handle.Stop()
 			}
 			return m, waitEvCmd(msg.id, msg.handle.Events)
 		}
-		msg.handle.Kill() // transfer was cleared before it started; stop the process
+		msg.handle.Stop() // transfer was cleared before it started; stop the process
 		return m, nil
 
 	case evMsg:

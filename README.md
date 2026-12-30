@@ -45,7 +45,7 @@ rtr version              # print the version
 
 rtr records in-progress downloads and uploads in `transfers.json`, next to the
 config file. If you quit or rtr is interrupted, it resumes them on the next
-launch.
+launch. Transfers that finished in the meantime are shown as done.
 
 ## Configuration
 

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -191,19 +190,19 @@ func FuzzCancelCleanup(f *testing.F) {
 			}
 		}
 		write(bystander)
-		remove, globs := cleanupTargets(dir, []string{"/r/" + name})
-		temp := "." + name + ".Ab3dE9"
+		sources := []string{"/r/" + name}
+		remove := cleanupTargets(dir, sources)
 		write(name)
-		write(temp)
-		cleanupPartial(&xfer{cleanupRemove: remove, cleanupGlobs: globs})
+		if err := os.Mkdir(filepath.Join(dir, transfer.PartialDir), 0o700); err != nil {
+			t.Skip()
+		}
+		write(filepath.Join(transfer.PartialDir, name))
+		cleanupPartial(&xfer{dest: dir, sources: sources, cleanupRemove: remove})
 		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 			t.Errorf("partial %q left behind", name)
 		}
-		// A pre-existing match makes temp files unidentifiable, so they stay.
-		ambiguous := strings.HasPrefix(bystander, "."+name+".") &&
-			utf8.RuneCountInString(bystander) == utf8.RuneCountInString(temp)
-		if _, err := os.Lstat(filepath.Join(dir, temp)); err == nil && !ambiguous {
-			t.Errorf("temp file %q left behind", temp)
+		if _, err := os.Lstat(filepath.Join(dir, transfer.PartialDir)); err == nil {
+			t.Errorf("partial directory left behind for %q", name)
 		}
 		if _, err := os.Lstat(filepath.Join(dir, bystander)); err != nil {
 			t.Errorf("cancelling %q deleted unrelated %q", name, bystander)

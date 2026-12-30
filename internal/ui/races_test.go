@@ -32,8 +32,8 @@ func TestCancelBeforeStartedKillsProcess(t *testing.T) {
 	m.Update(startedMsg{id: 0, handle: &transfer.Handle{PID: cmd.Process.Pid, Events: ch}})
 
 	var exit *exec.ExitError
-	if err := cmd.Wait(); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-		t.Errorf("process ended with %v, want SIGKILL", err)
+	if err := cmd.Wait(); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGTERM {
+		t.Errorf("process ended with %v, want SIGTERM", err)
 	}
 }
 
@@ -77,5 +77,43 @@ func TestSelectionSpansDirectories(t *testing.T) {
 	next, _ = next.Update(listedMsg{dir: "/b", entries: []sshx.Entry{{Name: "y", Path: "/b/y"}}})
 	if got := next.(model).selectionOrCurrent(); len(got) != 1 || got[0] != "/a/x" {
 		t.Errorf("sources = %q, want [/a/x]", got)
+	}
+}
+
+// A finished upload re-lists the current directory in the background. That must
+// not close the search field, or the next letters typed act as shortcuts.
+func TestRefreshKeepsSearchAndCursor(t *testing.T) {
+	list := func(names ...string) (es []sshx.Entry) {
+		for _, n := range names {
+			es = append(es, sshx.Entry{Name: n, Path: "/a/" + n})
+		}
+		return es
+	}
+	m := testModel()
+	m.screen = screenBrowser
+	m.cwd = "/a"
+	m.sortMode = sortNameAsc
+	m.entries = list("m1", "m2", "other")
+
+	m = press(press(m, "/"), "m")
+	next, _ := m.Update(listedMsg{dir: "/a", refresh: true, entries: list("m0", "m1", "m2", "other")})
+	m = press(next.(model), "2")
+	if !m.searchActive || m.searchInput.Value() != "m2" {
+		t.Fatalf("search active = %v, query = %q; want the field still open with m2", m.searchActive, m.searchInput.Value())
+	}
+
+	m = press(m, "esc")
+	m.brCursor = 2 // m2
+	next, _ = m.Update(listedMsg{dir: "/a", refresh: true, entries: list("m1", "m2")})
+	m = next.(model)
+	if e, _ := m.current(); e.Name != "m2" {
+		t.Errorf("cursor on %q, want m2", e.Name)
+	}
+
+	// The user has moved on: a late refresh must not pull them back.
+	m.cwd = "/b"
+	next, _ = m.Update(listedMsg{dir: "/a", refresh: true, entries: list("m1")})
+	if got := next.(model).cwd; got != "/b" {
+		t.Errorf("cwd = %q, want /b", got)
 	}
 }

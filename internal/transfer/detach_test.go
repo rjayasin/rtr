@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/rjayasin/rtr/internal/config"
 )
 
 // shorten speeds up the tail/liveness polling for the duration of a test.
@@ -177,5 +179,39 @@ func TestTailReader(t *testing.T) {
 	}
 	if string(rest) != "last" {
 		t.Fatalf("drain after done = %q, want %q", rest, "last")
+	}
+}
+
+// A transfer that ends while no rtr is watching leaves its exit status behind,
+// and attaching to it afterwards reports that instead of ErrExitUnknown.
+func TestAttachReportsSavedExit(t *testing.T) {
+	shorten(t)
+	for _, tc := range []struct{ script, want string }{
+		{"exit 0", ""},
+		{"exit 23", "exit status 23"},
+	} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "fake-rsync.sh")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		logPath := filepath.Join(dir, "xfer.log")
+		h, err := StartDetached(Job{Cfg: config.RsyncConfig{Binary: bin}}, logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		drainUntilDone(t, h.Events, 5*time.Second)
+
+		h, err = Attach(0, logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if ev := drainUntilDone(t, h.Events, 5*time.Second); ev.Err != nil {
+			got = ev.Err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s: err = %q, want %q", tc.script, got, tc.want)
+		}
 	}
 }

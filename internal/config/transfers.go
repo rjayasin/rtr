@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -23,12 +24,10 @@ type PendingTransfer struct {
 	StartedAt time.Time `json:"started_at,omitempty"`
 
 	// Partial-file cleanup applied if the transfer is cancelled: destination
-	// entries the job newly created plus rsync temp-file globs. Computed when
-	// the transfer was first queued (a partial already on disk at resume time
+	// entries the job newly created. Computed when the transfer was first queued (a partial already on disk at resume time
 	// would otherwise look pre-existing) and carried across restarts so
 	// cancelling a resumed transfer cleans up like cancelling a fresh one.
 	CleanupRemove []string `json:"cleanup_remove,omitempty"`
-	CleanupGlobs  []string `json:"cleanup_globs,omitempty"`
 }
 
 // TransfersPath returns the resume file located beside the given config file.
@@ -68,6 +67,17 @@ func LoadPendingTransfers(path string) ([]PendingTransfer, error) {
 		return nil, err
 	}
 	return ts, nil
+}
+
+// UpdatePendingTransfers replaces the entries whose IDs are in owned with pend.
+// Others belong to other rtr windows and stay. Entries without an ID come from
+// an old rtr; whoever loaded them has since given them one.
+func UpdatePendingTransfers(path string, owned []string, pend []PendingTransfer) error {
+	all, _ := LoadPendingTransfers(path) // unreadable: nothing to keep
+	all = slices.DeleteFunc(all, func(p PendingTransfer) bool {
+		return p.ID == "" || slices.Contains(owned, p.ID)
+	})
+	return SavePendingTransfers(path, append(all, pend...))
 }
 
 // SavePendingTransfers writes the resume file atomically, removing it when there

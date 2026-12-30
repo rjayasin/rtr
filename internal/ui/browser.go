@@ -232,7 +232,7 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.showHidden = !m.showHidden
 		m.brCursor, m.brOffset = 0, 0
 	case "r":
-		return m, listCmd(m.session, m.cwd)
+		return m, refreshCmd(m.session, m.cwd)
 	case "enter":
 		// Enter always opens the download prompt for the selection (or, if
 		// nothing is checked, the entry under the cursor — file or directory).
@@ -284,7 +284,7 @@ func (m model) updateTransferFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// the re-attach path from respawning it.
 		x := m.transfers[m.xferCursor]
 		if !x.done && !x.cancelled {
-			x.kill()
+			x.stop()
 			x.cancelled = true
 			m.persistTransfers()
 			return m, dropXferCmd(x.id)
@@ -352,7 +352,7 @@ func (m model) updateDestPopover(msg tea.Msg) (tea.Model, tea.Cmd) {
 			LocalDest: dest,
 			Cfg:       m.cfg.Rsync,
 		}
-		remove, globs := cleanupTargets(dest, m.pendingSources)
+		remove := cleanupTargets(dest, m.pendingSources)
 		key := newXferKey()
 		logPath := filepath.Join(m.xferLogDir, key+".log")
 		m.transfers = append(m.transfers, &xfer{
@@ -364,7 +364,6 @@ func (m model) updateDestPopover(msg tea.Msg) (tea.Model, tea.Cmd) {
 			sources:       m.pendingSources,
 			logPath:       logPath,
 			cleanupRemove: remove,
-			cleanupGlobs:  globs,
 			// Seed the sub-percent interpolation with the size the popover
 			// already walked, so the bar moves before rsync's first whole
 			// percent lands.
@@ -412,7 +411,7 @@ func (m model) startUpload() (tea.Model, tea.Cmd) {
 	}
 	// Record which remote paths to delete if the upload is cancelled — only those
 	// that do not already exist, checked now while the session is known-good.
-	remove, globs := remoteCleanupTargets(m.session, dest, m.pendingSources)
+	remove := remoteCleanupTargets(m.session, dest, m.pendingSources)
 	key := newXferKey()
 	logPath := filepath.Join(m.xferLogDir, key+".log")
 	m.transfers = append(m.transfers, &xfer{
@@ -425,7 +424,6 @@ func (m model) startUpload() (tea.Model, tea.Cmd) {
 		sources:       m.pendingSources,
 		logPath:       logPath,
 		cleanupRemove: remove,
-		cleanupGlobs:  globs,
 		// Seed the sub-percent interpolation with the size the popover already
 		// walked, so the bar moves before rsync's first whole percent lands.
 		bytesPerPct: m.sizeScale(),
@@ -547,6 +545,28 @@ func (m model) selectionOrCurrent() []string {
 		}
 	}
 	return out
+}
+
+// refreshEntries replaces the listing of the current directory in place. The
+// search field, filter and scroll position are kept, and the cursor stays on
+// the same entry, since this can happen in the background while the user types.
+func (m *model) refreshEntries(entries []sshx.Entry) {
+	cur, ok := m.current()
+	m.entries = entries
+	sortEntries(m.entries, m.sortMode)
+	m.pruneSelection()
+	shown := m.displayedEntries()
+	if ok {
+		for i, e := range shown {
+			if e.Path == cur.Path {
+				m.brCursor = i
+				break
+			}
+		}
+	}
+	m.brCursor = clamp(m.brCursor, 0, max(len(shown)-1, 0))
+	m.clampScroll()
+	m.err = nil
 }
 
 // pruneSelection unchecks entries of the current directory that a new listing

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,13 +41,8 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case "d":
 		if len(m.cfg.Bookmarks) > 0 {
-			m.cfg.Remove(m.bmCursor)
-			if m.bmCursor >= len(m.cfg.Bookmarks) && m.bmCursor > 0 {
-				m.bmCursor--
-			}
-			if err := m.cfg.Save(); err != nil {
-				m.err = err
-			}
+			m.err = m.cfg.RemoveBookmark(m.cfg.Bookmarks[m.bmCursor])
+			m.bmCursor = clamp(m.bmCursor, 0, max(len(m.cfg.Bookmarks)-1, 0))
 		}
 	case "enter":
 		if len(m.cfg.Bookmarks) > 0 && !m.connecting {
@@ -177,14 +173,15 @@ func (m model) saveForm() (tea.Model, tea.Cmd) {
 		m.err = fmt.Errorf("host or ssh_config alias is required")
 		return m, nil
 	}
-	m.cfg.Upsert(m.form.editIndex, b)
-	if err := m.cfg.Save(); err != nil {
+	var old config.Bookmark // matches nothing: a new bookmark is added
+	if m.form.editIndex >= 0 {
+		old = m.cfg.Bookmarks[m.form.editIndex]
+	}
+	if err := m.cfg.SetBookmark(old, b); err != nil {
 		m.err = err
 		return m, nil
 	}
-	if m.form.editIndex < 0 {
-		m.bmCursor = len(m.cfg.Bookmarks) - 1
-	}
+	m.bmCursor = max(slices.Index(m.cfg.Bookmarks, b), 0)
 	m.err = nil
 	m.screen = screenBookmarks
 	return m, nil
