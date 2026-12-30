@@ -385,14 +385,14 @@ func (m model) localListLines(rows, width int, common map[string]bool) []string 
 
 // browserPanes renders the remote and local listings together, each under its
 // own breadcrumb header: side by side with remote on the left, or stacked with
-// remote on top once `h` is pressed. `L` swaps the two in either layout. The
+// remote on top (see panesStacked). `L` swaps the two in either layout. The
 // combined block is the same height as the single-pane body (visibleRows + 2).
 func (m model) browserPanes(common map[string]bool) []string {
 	remoteHead := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+util.Printable(m.cwd)) + searchSuffix(m.searchActive, m.searchInput.Value())
 	localHead := m.sectionLabel(focusLocal, m.localName) + dimStyle.Render(" "+util.Printable(m.localCwd)) + searchSuffix(m.localSearchActive, m.localSearchInput.Value())
 	remoteRows, localRows := m.paneRows()
 
-	if m.stacked {
+	if m.panesStacked() {
 		// No blank under the headers here: the rows are worth more to the lists.
 		w := max(m.width, 1)
 		top := append([]string{remoteHead}, m.listLines(remoteRows, w, common)...)

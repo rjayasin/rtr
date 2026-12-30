@@ -90,11 +90,14 @@ type model struct {
 
 	// local file pane (toggled with `l`): a read-only view of the local
 	// directory rtr was launched from, shown split with the remote list — to
-	// its right, or to its left once `L` swaps them (localLeft). `h` stacks the
-	// two instead (stacked), where localLeft puts the local pane on top.
+	// its right, or to its left once `L` swaps them (localLeft). They can be
+	// stacked instead, where localLeft puts the local pane on top. A narrow window
+	// stacks them by itself until `h` picks a layout (stackChosen), which then
+	// holds at any width; read the result from panesStacked.
 	localActive       bool
 	localLeft         bool
 	stacked           bool
+	stackChosen       bool
 	localCwd          string
 	localName         string // heads the local pane: this machine's short hostname
 	localEntries      []localEntry
@@ -553,6 +556,7 @@ func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			in.CursorEnd()
 			in.SetCursor(pos)
 		}
+		m.refitPanes() // the panes may have changed height, or between layouts
 		return m, nil
 
 	case spinner.TickMsg:
@@ -822,7 +826,10 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		if ks == "L" {
 			m.localLeft = !m.localLeft
 		} else {
-			m.stacked = !m.stacked
+			// The first h stacks a closed pane as it opens, even where a narrow
+			// window would have stacked it anyway.
+			m.stacked = !m.panesStacked() || !m.localActive && !m.stackChosen
+			m.stackChosen = true
 		}
 		if !m.localActive {
 			focus := m.focus
@@ -943,14 +950,23 @@ func Run(cfg *config.Config, version string, opts ...tea.ProgramOption) error {
 }
 
 // narrowWidth is the window width below which rtr lays out for a small screen
-// (a phone, say): the local pane starts closed and the transfers panel trades
-// progress-bar length for file names and stats.
+// (a phone, say): the local pane starts closed and opens stacked with the remote
+// one, and the transfers panel trades progress-bar length for file names and stats.
 const narrowWidth = 80
 
 // narrow reports whether the window is narrower than narrowWidth. An unknown
 // width (no size message yet) is treated as wide.
 func (m model) narrow() bool {
 	return m.width > 0 && m.width < narrowWidth
+}
+
+// panesStacked reports whether the two panes go one above the other: as `h` last
+// chose, or until then whenever the window is too narrow for a useful split.
+func (m model) panesStacked() bool {
+	if m.stackChosen {
+		return m.stacked
+	}
+	return m.narrow()
 }
 
 func clamp(v, lo, hi int) int {

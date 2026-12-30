@@ -635,7 +635,7 @@ func (m *model) refitPanes() {
 // the second header and the divider, with any odd row going to the top pane.
 func (m model) paneRows() (remote, local int) {
 	rows := m.visibleRows()
-	if !m.localActive || !m.stacked {
+	if !m.localActive || !m.panesStacked() {
 		return rows, rows
 	}
 	rows-- // the body is rows+2 lines; two headers and a divider take three
