@@ -181,7 +181,8 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "right":
 		if e, ok := m.current(); ok && e.IsDir {
-			return m, listCmd(m.session, e.Path)
+			cmd := m.navigate(e.Path)
+			return m, cmd
 		}
 		// On a file, → toggles selection for convenience.
 		if e, ok := m.current(); ok {
@@ -190,7 +191,8 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "left", "h", "backspace":
 		parent := path.Dir(m.cwd)
 		if parent != m.cwd {
-			return m, listCmd(m.session, parent)
+			cmd := m.navigate(parent)
+			return m, cmd
 		}
 	case "x", " ":
 		if e, ok := m.current(); ok {
@@ -588,6 +590,7 @@ func (m *model) closeSession() {
 		m.session.Close()
 		m.session = nil
 	}
+	m.lost = false
 	m.selected = map[string]bool{}
 }
 
@@ -727,10 +730,20 @@ func (m model) remoteName() string {
 	return "remote"
 }
 
-// statusText is the browser's status row: the selection count, or an error
-// (which takes precedence). Empty means the row is omitted and the listing
+// statusText is the browser's status row: the selection count, or an error or
+// the state of the connection (which take precedence). Empty means the row is omitted and the listing
 // gets it back.
 func (m model) statusText() string {
+	if m.connecting {
+		return m.spinner.View() + " " + util.Printable(m.status)
+	}
+	if m.lost && !m.destActive {
+		s := errStyle.Render("connection lost") + " press r to reconnect"
+		if m.err != nil {
+			s += " (" + util.Printable(m.err.Error()) + ")"
+		}
+		return s
+	}
 	if m.err != nil && !m.destActive {
 		return errStyle.Render("error: ") + util.Printable(m.err.Error())
 	}

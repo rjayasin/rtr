@@ -20,7 +20,14 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	switch key.String() {
+	ks := key.String()
+	if m.connecting {
+		if ks == "esc" {
+			m.stopConnecting()
+		}
+		return m, nil // the browser is about to open; don't start something else
+	}
+	switch ks {
 	case "up", "k":
 		if m.bmCursor > 0 {
 			m.bmCursor--
@@ -30,7 +37,7 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.bmCursor++
 		}
 	case "n":
-		m.form = newForm(config.Bookmark{Port: 22}, -1)
+		m.form = newForm(config.Bookmark{}, -1) // no port: an ssh_config alias may set one
 		m.err = nil
 		m.screen = screenForm
 	case "e":
@@ -45,12 +52,10 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.bmCursor = clamp(m.bmCursor, 0, max(len(m.cfg.Bookmarks)-1, 0))
 		}
 	case "enter":
-		if len(m.cfg.Bookmarks) > 0 && !m.connecting {
-			m.connecting = true
-			m.err = nil
+		if len(m.cfg.Bookmarks) > 0 {
 			b := m.cfg.Bookmarks[m.bmCursor]
-			m.status = "connecting to " + b.Label()
-			return m, connectCmd(b)
+			cmd := m.connect(b, "", "connecting to "+b.Label())
+			return m, cmd
 		}
 	}
 	return m, nil
@@ -79,7 +84,7 @@ func (m model) viewBookmarks() string {
 
 	b.WriteString("\n")
 	if m.connecting {
-		fmt.Fprintf(&b, "%s %s\n", m.spinner.View(), util.Printable(m.status))
+		fmt.Fprintf(&b, "%s %s %s\n", m.spinner.View(), util.Printable(m.status), dimStyle.Render("• esc cancel"))
 	}
 	if m.err != nil {
 		fmt.Fprintf(&b, "%s%s\n", errStyle.Render("error: "), util.Printable(m.err.Error()))

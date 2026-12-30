@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"context"
 	"io/fs"
 	"path"
 	"strings"
@@ -26,21 +27,59 @@ type Session struct {
 	Bookmark config.Bookmark
 	client   *ssh.Client
 	sftp     *sftp.Client
+	lost     chan struct{} // closed when the connection ends
 }
 
-// Open dials the bookmark and starts an SFTP subsystem.
-func Open(b config.Bookmark) (*Session, error) {
-	client, err := Dial(b)
+// Open dials the bookmark and starts an SFTP subsystem. Cancelling ctx abandons
+// the attempt.
+func Open(ctx context.Context, b config.Bookmark) (*Session, error) {
+	client, err := Dial(ctx, b)
 	if err != nil {
 		return nil, err
 	}
+	lost := make(chan struct{})
+	go func() {
+		client.Wait()
+		close(lost)
+	}()
+	go keepAlive(client, lost, keepAliveInterval, keepAliveTimeout)
+
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
 	sc, err := sftp.NewClient(client)
 	if err != nil {
 		client.Close()
 		return nil, err
 	}
-	return &Session{Bookmark: b, client: client, sftp: sc}, nil
+	return &Session{Bookmark: b, client: client, sftp: sc, lost: lost}, nil
 }
+
+const (
+	keepAliveInterval = 15 * time.Second
+	keepAliveTimeout  = 20 * time.Second
+)
+
+// keepAlive closes client once the server stops answering, which a dropped
+// network does not otherwise reveal: requests would just wait forever.
+func keepAlive(client *ssh.Client, lost <-chan struct{}, interval, timeout time.Duration) {
+	for {
+		select {
+		case <-lost:
+			return
+		case <-time.After(interval):
+		}
+		giveUp := time.AfterFunc(timeout, func() { client.Close() }) // fails the request
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		giveUp.Stop()
+		if err != nil {
+			client.Close()
+			return
+		}
+	}
+}
+
+// Lost is closed when the connection ends, whether dropped or closed.
+func (s *Session) Lost() <-chan struct{} { return s.lost }
 
 // Home returns a sensible starting directory: the bookmark's RemotePath if set,
 // otherwise the remote working directory (the login home).
@@ -152,13 +191,11 @@ func (s *Session) RemoveDirsNamed(root, name string) {
 	}
 }
 
-// Close tears down the SFTP and SSH connections.
+// Close ends the connection. The SFTP client is not closed separately because
+// that waits for the server, which may have stopped answering.
 func (s *Session) Close() error {
-	if s.sftp != nil {
-		s.sftp.Close()
+	if s.client == nil {
+		return nil
 	}
-	if s.client != nil {
-		return s.client.Close()
-	}
-	return nil
+	return s.client.Close()
 }
