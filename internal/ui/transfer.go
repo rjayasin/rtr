@@ -487,8 +487,7 @@ func (m model) transfersView() string {
 func (m model) quitConfirmBox() string {
 	inner := strings.Join([]string{
 		errStyle.Render("Transfers in progress"),
-		fmt.Sprintf("%d still running — they'll keep running in the", m.activeTransfers()),
-		"background and reappear next launch.",
+		fmt.Sprintf("%d still running — they'll keep running in the background and reappear next launch.", m.activeTransfers()),
 		"",
 		"Quit?  " + helpStyle.Render("y / n"),
 	}, "\n")
