@@ -93,6 +93,7 @@ func (m model) displayedLocalEntriesWith(common map[string]bool) []localEntry {
 // colored for directories and muted (darker) when common to both panes in
 // comparison mode. The cursor row overrides all of that with the bright style.
 func nameCell(name string, isDir, common, cursor bool) string {
+	name = util.Printable(name)
 	if isDir {
 		name += "/"
 	}

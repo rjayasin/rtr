@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 )
 
 // PendingTransfer is an in-progress transfer persisted across runs. The rsync
@@ -29,6 +30,58 @@ type PendingTransfer struct {
 	// cancelling a resumed transfer cleans up like cancelling a fresh one.
 	CleanupRemove []string `json:"cleanup_remove,omitempty"`
 	CleanupGlobs  []string `json:"cleanup_globs,omitempty"`
+}
+
+// journalEntry is the on-disk form of a PendingTransfer. JSON strings cannot
+// hold invalid UTF-8, but Unix file names can, so when any path needs it the
+// exact bytes are stored alongside (base64-encoded by encoding/json).
+type journalEntry struct {
+	PendingTransfer
+	Raw *rawPaths `json:"raw_paths,omitempty"`
+}
+
+type rawPaths struct {
+	Sources       [][]byte `json:"sources,omitempty"`
+	Dest          []byte   `json:"dest,omitempty"`
+	CleanupRemove [][]byte `json:"cleanup_remove,omitempty"`
+	CleanupGlobs  [][]byte `json:"cleanup_globs,omitempty"`
+}
+
+func toJournal(p PendingTransfer) journalEntry {
+	e := journalEntry{PendingTransfer: p}
+	valid := utf8.ValidString(p.Dest)
+	for _, list := range [][]string{p.Sources, p.CleanupRemove, p.CleanupGlobs} {
+		for _, s := range list {
+			valid = valid && utf8.ValidString(s)
+		}
+	}
+	if !valid {
+		e.Raw = &rawPaths{toBytes(p.Sources), []byte(p.Dest), toBytes(p.CleanupRemove), toBytes(p.CleanupGlobs)}
+	}
+	return e
+}
+
+func (e journalEntry) transfer() PendingTransfer {
+	p := e.PendingTransfer
+	if e.Raw != nil {
+		p.Sources, p.Dest = toStrings(e.Raw.Sources), string(e.Raw.Dest)
+		p.CleanupRemove, p.CleanupGlobs = toStrings(e.Raw.CleanupRemove), toStrings(e.Raw.CleanupGlobs)
+	}
+	return p
+}
+
+func toBytes(ss []string) (out [][]byte) {
+	for _, s := range ss {
+		out = append(out, []byte(s))
+	}
+	return out
+}
+
+func toStrings(bs [][]byte) (out []string) {
+	for _, b := range bs {
+		out = append(out, string(b))
+	}
+	return out
 }
 
 // TransfersPath returns the resume file located beside the given config file.
@@ -63,9 +116,13 @@ func LoadPendingTransfers(path string) ([]PendingTransfer, error) {
 	if err != nil {
 		return nil, err
 	}
-	var ts []PendingTransfer
-	if err := json.Unmarshal(data, &ts); err != nil {
+	var entries []journalEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, err
+	}
+	var ts []PendingTransfer
+	for _, e := range entries {
+		ts = append(ts, e.transfer())
 	}
 	return ts, nil
 }
@@ -85,7 +142,11 @@ func SavePendingTransfers(path string, ts []PendingTransfer) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(ts, "", "  ")
+	entries := make([]journalEntry, len(ts))
+	for i, t := range ts {
+		entries[i] = toJournal(t)
+	}
+	data, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		return err
 	}

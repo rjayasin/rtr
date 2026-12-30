@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/rjayasin/rtr/internal/sshx"
 	"github.com/rjayasin/rtr/internal/transfer"
@@ -332,6 +333,13 @@ func (m model) updateDestPopover(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = fmt.Errorf("destination is required")
 			return m, nil
 		}
+		// Absolute, so rsync can't read "a:b" as a host or "-x" as an option, and
+		// a resume from another directory still lands in the same place.
+		dest, err := filepath.Abs(dest)
+		if err != nil {
+			m.err = err
+			return m, nil
+		}
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			m.err = fmt.Errorf("create dest: %w", err)
 			return m, nil
@@ -376,8 +384,8 @@ func (m model) updateDestPopover(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // startUpload queues a background upload from the destination popover: it
 // ensures the remote destination directory exists, then mirrors startCmd the way
-// the download path does. The remote dest is taken verbatim (no local ~ or path
-// expansion) since it names a directory on the host.
+// the download path does. The remote dest is resolved on the host (~ is the remote
+// home), never against the local machine.
 func (m model) startUpload() (tea.Model, tea.Cmd) {
 	dest := strings.TrimSpace(m.destInput.Value())
 	if dest == "" {
@@ -388,6 +396,7 @@ func (m model) startUpload() (tea.Model, tea.Cmd) {
 		m.err = fmt.Errorf("not connected")
 		return m, nil
 	}
+	dest = m.session.Resolve(dest)
 	if err := m.session.MkdirAll(dest); err != nil {
 		m.err = fmt.Errorf("create remote dest: %w", err)
 		return m, nil
@@ -515,17 +524,43 @@ type entryRef struct {
 // selectionOrCurrent returns checked paths, or the cursor's path if none checked.
 func (m model) selectionOrCurrent() []string {
 	var out []string
+	listed := map[string]bool{}
 	for _, e := range m.entries { // preserve listing order
+		listed[e.Path] = true
 		if m.selected[e.Path] {
 			out = append(out, e.Path)
 		}
 	}
+	// Then what was checked in other directories, which the "N selected" count
+	// includes.
+	var elsewhere []string
+	for p := range m.selected {
+		if !listed[p] {
+			elsewhere = append(elsewhere, p)
+		}
+	}
+	sort.Strings(elsewhere)
+	out = append(out, elsewhere...)
 	if len(out) == 0 {
 		if e, ok := m.current(); ok {
 			out = append(out, e.Path)
 		}
 	}
 	return out
+}
+
+// pruneSelection unchecks entries of the current directory that a new listing
+// shows are gone.
+func (m *model) pruneSelection() {
+	listed := make(map[string]bool, len(m.entries))
+	for _, e := range m.entries {
+		listed[e.Path] = true
+	}
+	for p := range m.selected {
+		if path.Dir(p) == m.cwd && !listed[p] {
+			delete(m.selected, p)
+		}
+	}
 }
 
 func (m *model) closeSession() {
@@ -636,7 +671,7 @@ func (m model) viewBrowser() string {
 	if m.localActive {
 		body = m.browserColumns(common)
 	} else {
-		breadcrumb := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+m.cwd) + searchSuffix(m.searchActive, m.searchInput.Value())
+		breadcrumb := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+util.Printable(m.cwd)) + searchSuffix(m.searchActive, m.searchInput.Value())
 		body = append([]string{breadcrumb, ""}, m.listLines(m.visibleRows(), max(m.width, 1), common)...)
 	}
 	if m.destActive {
@@ -645,7 +680,7 @@ func (m model) viewBrowser() string {
 	lines = append(lines, body...)
 
 	if status := m.statusText(); status != "" {
-		lines = append(lines, dimStyle.Render(status))
+		lines = append(lines, ansi.Truncate(dimStyle.Render(status), max(m.width, 1), "…"))
 	}
 
 	if panel := m.transfersView(); panel != "" {
@@ -667,7 +702,7 @@ func (m model) viewBrowser() string {
 // or user@host), falling back to "remote" before a session exists.
 func (m model) remoteName() string {
 	if m.session != nil {
-		return m.session.Bookmark.Label()
+		return util.Printable(m.session.Bookmark.Label())
 	}
 	return "remote"
 }
@@ -677,7 +712,7 @@ func (m model) remoteName() string {
 // gets it back.
 func (m model) statusText() string {
 	if m.err != nil && !m.destActive {
-		return errStyle.Render("error: ") + m.err.Error()
+		return errStyle.Render("error: ") + util.Printable(m.err.Error())
 	}
 	if n := len(m.selected); n > 0 {
 		return fmt.Sprintf("%d selected", n)

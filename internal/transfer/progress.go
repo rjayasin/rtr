@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"bufio"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -37,7 +38,7 @@ func ParseProgressLine(line string) (p Progress, ok bool) {
 	p.BytesRaw = m[1]
 	p.Bytes = parseBytes(m[1])
 	if pct, err := strconv.Atoi(m[2]); err == nil {
-		p.Percent = float64(pct)
+		p.Percent = float64(min(pct, 100))
 	}
 	p.Rate = m[3]
 	p.ETA = m[4]
@@ -59,11 +60,19 @@ func parseBytes(s string) int64 {
 		if err != nil {
 			return 0
 		}
-		return int64(v * f)
+		return toInt64(v * f)
 	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return 0
+	}
+	return toInt64(v)
+}
+
+// toInt64 converts a non-negative float, saturating instead of overflowing.
+func toInt64(v float64) int64 {
+	if v >= math.MaxInt64 {
+		return math.MaxInt64
 	}
 	return int64(v)
 }

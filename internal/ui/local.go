@@ -9,6 +9,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/rjayasin/rtr/internal/util"
 )
 
 // localHostName is this machine's hostname with any domain dropped (so
@@ -312,7 +314,7 @@ func (m model) localListLines(rows, width int, common map[string]bool) []string 
 	out := make([]string, 0, rows)
 	switch {
 	case m.localErr != nil:
-		out = append(out, errStyle.Render("error: ")+m.localErr.Error())
+		out = append(out, errStyle.Render("error: ")+util.Printable(m.localErr.Error()))
 	case len(entries) == 0 && m.localSearchInput.Value() != "":
 		out = append(out, dimStyle.Render("(no matches)"))
 	case len(entries) == 0:
@@ -355,8 +357,8 @@ func (m model) browserColumns(common map[string]bool) []string {
 		rw = 12
 	}
 
-	remoteHead := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+m.cwd) + searchSuffix(m.searchActive, m.searchInput.Value())
-	localHead := m.sectionLabel(focusLocal, m.localName) + dimStyle.Render(" "+m.localCwd) + searchSuffix(m.localSearchActive, m.localSearchInput.Value())
+	remoteHead := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+util.Printable(m.cwd)) + searchSuffix(m.searchActive, m.searchInput.Value())
+	localHead := m.sectionLabel(focusLocal, m.localName) + dimStyle.Render(" "+util.Printable(m.localCwd)) + searchSuffix(m.localSearchActive, m.localSearchInput.Value())
 	var left, right []string
 	if m.localLeft {
 		left = append([]string{localHead, ""}, m.localListLines(rows, lw, common)...)
