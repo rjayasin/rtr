@@ -29,7 +29,7 @@ func (m model) updateBookmarks(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.bmCursor++
 		}
 	case "n":
-		m.form = newForm(config.Bookmark{Port: 22}, -1)
+		m.form = newForm(config.Bookmark{}, -1) // no port: an ssh_config alias may set one
 		m.err = nil
 		m.screen = screenForm
 	case "e":
