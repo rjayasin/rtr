@@ -27,7 +27,7 @@ func (m model) helpGroups() []keyGroup {
 		{"tab/esc", "back"},
 	}}
 	general := keyGroup{"General", []keyHelp{
-		{"?", "toggle keys"},
+		{"?", "show keys"},
 		{"q", "quit"},
 	}}
 
@@ -47,9 +47,9 @@ func (m model) helpGroups() []keyGroup {
 		}
 	}
 
-	sort := m.sortMode
+	sort, esc := m.sortMode, "clear filter, selection, or disconnect"
 	if m.focus == focusLocal {
-		sort = m.localSort
+		sort, esc = m.localSort, "clear filter or selection"
 	}
 	return []keyGroup{
 		{"Navigate", []keyHelp{
@@ -60,7 +60,7 @@ func (m model) helpGroups() []keyGroup {
 			{"r", "refresh, or reconnect"},
 			{"tab", "next pane"},
 			{"shift+tab", "previous pane"},
-			{"esc", "clear filter, selection, or disconnect"},
+			{"esc", esc},
 		}},
 		{"Select & transfer", []keyHelp{
 			{"x/space", "select"},
@@ -153,7 +153,7 @@ func (m *model) scrollHelp(delta int) {
 // than the window, the body scrolls with ↑/↓ and the footer says so.
 func (m model) helpPopover() string {
 	body := m.helpBody()
-	footer := "? or esc to close"
+	footer := "esc to close"
 	if maxScroll := m.helpMaxScroll(); maxScroll > 0 {
 		top := clamp(m.helpScroll, 0, maxScroll)
 		body = body[top : top+m.helpBodyRows()]

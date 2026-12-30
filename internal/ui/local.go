@@ -57,18 +57,15 @@ func (m model) toggleLocal() model {
 func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "esc":
-		// One state at a time: a live filter, the selection, then the pane.
+		// One state at a time: a live filter, then the selection. The pane itself
+		// stays open; `l` closes it.
 		if m.localSearchInput.Value() != "" {
 			m.clearLocalSearch()
 			return m, nil
 		}
 		if len(m.localSelected) > 0 {
 			m.localSelected = map[string]bool{}
-			return m, nil
 		}
-		m.localActive = false
-		m.focus = focusFiles
-		m.refitPanes()
 		return m, nil
 	case "/":
 		m.localSearchActive = true
@@ -86,8 +83,6 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "right":
 		if e, ok := m.currentLocal(); ok && e.isDir {
 			m.enterLocalDir(filepath.Join(m.localCwd, e.name))
-		} else if ok {
-			toggle(m.localSelected, filepath.Join(m.localCwd, e.name)) // as in the remote pane
 		}
 	case "x", " ":
 		if e, ok := m.currentLocal(); ok {
@@ -99,7 +94,7 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.localSelected = map[string]bool{}
-	case "left", "backspace":
+	case "left":
 		if parent := filepath.Dir(m.localCwd); parent != m.localCwd {
 			m.enterLocalDir(parent)
 		}

@@ -769,7 +769,7 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 
-	// The keys popover is modal: ↑/↓ scroll it, ? or esc (or q) closes it,
+	// The keys popover is modal: ↑/↓ scroll it, esc closes it,
 	// ctrl+c still quits, and every other key is swallowed so nothing changes
 	// behind it.
 	if m.showHelp && ks != "ctrl+c" {
@@ -778,7 +778,7 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 			m.scrollHelp(-1)
 		case "down", "j":
 			m.scrollHelp(1)
-		case "?", "esc", "q", "enter":
+		case "esc":
 			m.showHelp = false
 		}
 		return m, nil, true

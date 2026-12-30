@@ -1444,7 +1444,7 @@ func TestHelpPopover(t *testing.T) {
 		t.Fatal("? should open the keys popover")
 	}
 	v := ansi.Strip(m.View())
-	for _, want := range []string{"Keys", "swap remote and local panes", "download (remote) / upload (local)", "cancel highlighted", "? or esc to close"} {
+	for _, want := range []string{"Keys", "swap remote and local panes", "download (remote) / upload (local)", "cancel highlighted", "esc to close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("browser keys popover missing %q", want)
 		}
@@ -1463,11 +1463,15 @@ func TestHelpPopover(t *testing.T) {
 		t.Errorf("keys should be swallowed while the popover is open (help=%v hidden=%v)", m.showHelp, m.showHidden)
 	}
 
-	m = press(m, "?")
-	if m.showHelp {
-		t.Error("second ? should close the popover")
+	for _, msg := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune("?")}, {Type: tea.KeyRunes, Runes: []rune("q")}, {Type: tea.KeyEnter},
+	} {
+		u, cmd := m.Update(msg)
+		m = u.(model)
+		if !m.showHelp || cmd != nil {
+			t.Errorf("%s should do nothing while the popover is open", msg)
+		}
 	}
-	m = press(m, "?")
 	m = press(m, "esc")
 	if m.showHelp {
 		t.Error("esc should close the popover")
@@ -1481,7 +1485,7 @@ func TestHelpPopover(t *testing.T) {
 	m.screen = screenBookmarks
 	m = press(m, "?")
 	v = ansi.Strip(m.View())
-	for _, want := range []string{"connect", "delete", "? or esc to close"} {
+	for _, want := range []string{"connect", "delete", "esc to close"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("bookmarks keys popover missing %q", want)
 		}
@@ -1534,7 +1538,7 @@ func TestHelpPopoverScrolls(t *testing.T) {
 	}
 
 	// Reopening starts from the top again.
-	m = press(m, "?")
+	m = press(m, "esc")
 	m = press(m, "?")
 	if m.helpScroll != 0 {
 		t.Errorf("reopened popover should start at the top, scroll = %d", m.helpScroll)
@@ -1543,7 +1547,7 @@ func TestHelpPopoverScrolls(t *testing.T) {
 	// Toggles say what the key does, not their current state.
 	u, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	v = ansi.Strip(u.(model).View())
-	for _, want := range []string{"toggle hidden files", "toggle local pane", "toggle compare", "toggle keys"} {
+	for _, want := range []string{"toggle hidden files", "toggle local pane", "toggle compare"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("keys popover missing %q", want)
 		}

@@ -244,7 +244,7 @@ func TestUpload(t *testing.T) {
 	a, remote, local := serverApp(t, writeScript(t, fakeProgress))
 	writeFile(t, filepath.Join(local, "up.txt"))
 	a.connectTo()
-	a.keys("tab", "right") // check it, as in the remote pane
+	a.keys("tab", "x")
 	if len(a.localSelected) != 1 {
 		t.Fatalf("selected = %v", a.localSelected)
 	}

@@ -50,7 +50,7 @@ func TestSelectSeveralToUpload(t *testing.T) {
 	}
 	m = press(m, "esc")
 	if m = press(m, "esc"); len(m.localSelected) != 0 || !m.localActive {
-		t.Error("esc should clear the selection before closing the pane")
+		t.Error("esc should clear the selection and leave the pane open")
 	}
 }
 

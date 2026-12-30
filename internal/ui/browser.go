@@ -196,11 +196,7 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			cmd := m.navigate(e.Path)
 			return m, cmd
 		}
-		// On a file, → toggles selection for convenience.
-		if e, ok := m.current(); ok {
-			toggle(m.selected, e.Path)
-		}
-	case "left", "backspace":
+	case "left":
 		parent := path.Dir(m.cwd)
 		if parent != m.cwd {
 			cmd := m.navigate(parent)
