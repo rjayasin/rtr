@@ -205,7 +205,7 @@ func (m model) handleEvent(id int, ev transfer.Event) (tea.Model, tea.Cmd) {
 		// download, the remote listing for an upload.
 		if x.upload {
 			if x.err == nil && m.session != nil && path.Clean(x.dest) == path.Clean(m.cwd) {
-				return m, listCmd(m.session, m.cwd)
+				return m, refreshCmd(m.session, m.cwd)
 			}
 			return m, cleanup
 		}

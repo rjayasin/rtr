@@ -232,7 +232,7 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.showHidden = !m.showHidden
 		m.brCursor, m.brOffset = 0, 0
 	case "r":
-		return m, listCmd(m.session, m.cwd)
+		return m, refreshCmd(m.session, m.cwd)
 	case "enter":
 		// Enter always opens the download prompt for the selection (or, if
 		// nothing is checked, the entry under the cursor — file or directory).
@@ -545,6 +545,28 @@ func (m model) selectionOrCurrent() []string {
 		}
 	}
 	return out
+}
+
+// refreshEntries replaces the listing of the current directory in place. The
+// search field, filter and scroll position are kept, and the cursor stays on
+// the same entry, since this can happen in the background while the user types.
+func (m *model) refreshEntries(entries []sshx.Entry) {
+	cur, ok := m.current()
+	m.entries = entries
+	sortEntries(m.entries, m.sortMode)
+	m.pruneSelection()
+	shown := m.displayedEntries()
+	if ok {
+		for i, e := range shown {
+			if e.Path == cur.Path {
+				m.brCursor = i
+				break
+			}
+		}
+	}
+	m.brCursor = clamp(m.brCursor, 0, max(len(shown)-1, 0))
+	m.clampScroll()
+	m.err = nil
 }
 
 // pruneSelection unchecks entries of the current directory that a new listing

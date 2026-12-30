@@ -240,6 +240,7 @@ type listedMsg struct {
 	session *sshx.Session // listing's connection; a reply from an old one is ignored
 	dir     string
 	entries []sshx.Entry
+	refresh bool // re-reads the current directory rather than navigating
 }
 
 type startedMsg struct {
@@ -302,6 +303,20 @@ func listCmd(s *sshx.Session, dir string) tea.Cmd {
 			return errMsg{err, s}
 		}
 		return listedMsg{session: s, dir: dir, entries: entries}
+	}
+}
+
+// refreshCmd re-lists the directory already open. Its reply updates the listing
+// in place, and is dropped if the user has moved elsewhere by then.
+func refreshCmd(s *sshx.Session, dir string) tea.Cmd {
+	list := listCmd(s, dir)
+	return func() tea.Msg {
+		msg := list()
+		if l, ok := msg.(listedMsg); ok {
+			l.refresh = true
+			return l
+		}
+		return msg
 	}
 }
 
@@ -494,6 +509,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case listedMsg:
 		if msg.session != m.session {
+			return m, nil
+		}
+		if msg.refresh {
+			if msg.dir == m.cwd {
+				m.refreshEntries(msg.entries)
+			}
 			return m, nil
 		}
 		prev := m.cwd
