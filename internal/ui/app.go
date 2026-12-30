@@ -58,6 +58,7 @@ type model struct {
 	navID         int                // latest directory change; replies to others are dropped
 	lost          bool               // the connection dropped; r reconnects
 	spinner       spinner.Model
+	spinning      bool // the spinner is ticking; it stops when nothing is loading
 	sortMode      sortMode
 	focus         focusArea // which pane the arrow keys scroll
 	xferCursor    int       // highlighted transfer when focus is on the panel
@@ -68,10 +69,11 @@ type model struct {
 	destUpload     bool
 	destInput      textinput.Model
 	pendingSources []string
-	pendingSize    int64  // total recursive size of the sources, once computed
-	sizeLoading    bool   // true while the background size walk is running
-	sizeReqID      int    // identifies the latest size request (stale results ignored)
-	startDir       string // working dir at launch; default download destination
+	pendingSize    int64              // total recursive size of the sources, once computed
+	sizeLoading    bool               // true while the background size walk is running
+	sizeReqID      int                // identifies the latest size request (stale results ignored)
+	cancelSize     context.CancelFunc // ends the size walk under way
+	startDir       string             // working dir at launch; default download destination
 
 	// browser search (filters the listing by name, case-insensitive substring)
 	searchActive bool
@@ -411,39 +413,45 @@ func attachCmd(id int, job transfer.Job, pid int, logPath string) tea.Cmd {
 	}
 }
 
-// sizeCmd walks each source over SFTP and sums their sizes, posting a sizeMsg
-// when done. It runs in the background so the popover can render immediately.
-func sizeCmd(id int, s *sshx.Session, sources []string) tea.Cmd {
+// measure sums the sizes of sources in the background, so the popover can render
+// immediately. walk sizes one source, remote or local.
+func (m *model) measure(sources []string, walk func(context.Context, string) int64) tea.Cmd {
+	m.stopMeasuring()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelSize = cancel
+	m.sizeLoading = true
+	m.pendingSize = 0
+	id := m.sizeReqID
 	srcs := append([]string(nil), sources...) // snapshot; caller may mutate
 	return func() tea.Msg {
 		var total int64
 		for _, src := range srcs {
-			total += s.PathSize(src)
+			total += walk(ctx, src)
 		}
 		return sizeMsg{id: id, size: total}
 	}
 }
 
-// localSizeCmd walks each local source and sums their sizes, posting a sizeMsg
-// when done — the upload popover's counterpart to sizeCmd, which walks the
-// remote over SFTP.
-func localSizeCmd(id int, sources []string) tea.Cmd {
-	srcs := append([]string(nil), sources...) // snapshot; caller may mutate
-	return func() tea.Msg {
-		var total int64
-		for _, src := range srcs {
-			total += localPathSize(src)
-		}
-		return sizeMsg{id: id, size: total}
+// stopMeasuring ends the size walk once its result is no longer needed: on a big
+// remote tree it can keep the server busy for a long time.
+func (m *model) stopMeasuring() {
+	if m.cancelSize != nil {
+		m.cancelSize()
+		m.cancelSize = nil
 	}
+	m.sizeReqID++
+	m.sizeLoading = false
 }
 
 // localPathSize returns the total size in bytes of a local path: the file size
 // for a regular file, or the summed size of every file beneath a directory.
 // Unreadable entries are skipped rather than failing the whole walk.
-func localPathSize(root string) int64 {
+func localPathSize(ctx context.Context, root string) int64 {
 	var total int64
 	filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -495,7 +503,7 @@ func waitEvCmd(id int, ch <-chan transfer.Event) tea.Cmd {
 // ── tea.Model ───────────────────────────────────────────────────────
 
 func (m model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.spinner.Tick, checkUpdateCmd(m.version)}
+	cmds := []tea.Cmd{checkUpdateCmd(m.version)}
 	for _, x := range m.transfers { // resume transfers restored in New
 		if transfer.Alive(x.pid, m.cfg.Rsync.Binary) {
 			cmds = append(cmds, attachCmd(x.id, x.job(m.cfg.Rsync), x.pid, x.logPath))
@@ -512,7 +520,22 @@ func (m model) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// Update handles msg, and starts the spinner when something begins loading.
+// Ticking all the time would redraw an idle screen ten times a second.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	m = next.(model)
+	if m.loading() && !m.spinning {
+		m.spinning = true
+		cmd = tea.Batch(cmd, m.spinner.Tick)
+	}
+	return m, cmd
+}
+
+// loading reports whether a spinner is on screen.
+func (m model) loading() bool { return m.connecting || m.sizeLoading }
+
+func (m model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -530,6 +553,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
+		if !m.loading() {
+			m.spinning = false
+			return m, nil
+		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd

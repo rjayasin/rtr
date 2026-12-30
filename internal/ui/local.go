@@ -144,10 +144,7 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.pendingSources = sources
-		m.pendingSize = 0
-		m.sizeReqID++
-		m.sizeLoading = true
-		sizeCalc := localSizeCmd(m.sizeReqID, m.pendingSources)
+		sizeCalc := m.measure(sources, localPathSize)
 		m.destInput.SetValue(m.defaultUploadDest())
 		m.destInput.Focus()
 		m.destInput.CursorEnd()

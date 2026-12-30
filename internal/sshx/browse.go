@@ -139,11 +139,12 @@ func (s *Session) List(dir string) ([]Entry, error) {
 
 // PathSize returns the total size in bytes of a remote path: the file size for
 // a regular file, or the summed size of every file beneath it for a directory.
-// Unreadable entries are skipped rather than failing the whole walk.
-func (s *Session) PathSize(root string) int64 {
+// Unreadable entries are skipped rather than failing the whole walk, which ends
+// early if ctx is cancelled.
+func (s *Session) PathSize(ctx context.Context, root string) int64 {
 	var total int64
 	w := s.sftp.Walk(root)
-	for w.Step() {
+	for ctx.Err() == nil && w.Step() {
 		if w.Err() != nil {
 			continue
 		}
