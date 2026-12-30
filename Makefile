@@ -45,7 +45,7 @@ vet:
 ## lint: run staticcheck with all checks (including ST stylechecks)
 .PHONY: lint
 lint:
-	$(GO) run honnef.co/go/tools/cmd/staticcheck@latest -checks=all ./...
+	$(GO) run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks=all ./...
 
 ## fmt: format all Go sources
 .PHONY: fmt

@@ -52,7 +52,7 @@ jobs:
         env:
           GOTOOLCHAIN: auto
         run: |
-          go install github.com/caarlos0/svu/v3@latest
+          go install github.com/caarlos0/svu/v3@v3.4.4
           next=$(svu next)
           if [ "$next" = "$(svu current)" ]; then
             next=$(svu patch)
