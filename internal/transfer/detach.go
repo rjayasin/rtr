@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,13 +105,8 @@ func StartDetached(j Job, logPath string) (*Handle, error) {
 	if err := os.Remove(ExitPath(logPath)); err != nil && !os.IsNotExist(err) {
 		return nil, err // a stale status would pass for this run's
 	}
-	logW, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
 	if err != nil {
-		return nil, err
-	}
-	logR, err := os.Open(logPath)
-	if err != nil {
-		logW.Close()
 		return nil, err
 	}
 
@@ -122,15 +118,13 @@ func StartDetached(j Job, logPath string) (*Handle, error) {
 	// transport. Both output streams go to the log file — rsync writes progress
 	// to stdout and diagnostics to stderr, and the UI log shows errors inline.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Stdout = logW
-	cmd.Stderr = logW
+	cmd.Stdout = log
+	cmd.Stderr = log
 
 	if err := cmd.Start(); err != nil {
-		logW.Close()
-		logR.Close()
+		log.Close()
 		return nil, err
 	}
-	logW.Close() // the child owns its own copy of the fd now
 
 	ch := make(chan Event, 64)
 	h := &Handle{PID: cmd.Process.Pid, LogPath: logPath, Events: ch}
@@ -147,8 +141,8 @@ func StartDetached(j Job, logPath string) (*Handle, error) {
 	poll := tailPoll // snapshot: tests shorten the package var
 	go func() {
 		defer close(ch)
-		defer logR.Close()
-		scanErr := pump(&tailReader{f: logR, poll: poll, done: closed(exited)}, ch)
+		defer log.Close()
+		scanErr := pump(&tailReader{r: from(log, 0), poll: poll, done: closed(exited)}, ch)
 		<-exited
 		err := waitErr
 		if err == nil {
@@ -200,10 +194,6 @@ func Attach(pid int, logPath string) (*Handle, error) {
 			lastLine = tok
 		}
 	}
-	if _, err := f.Seek(int64(offset), io.SeekStart); err != nil {
-		f.Close()
-		return nil, err
-	}
 
 	ch := make(chan Event, 64)
 	if lastLine != "" {
@@ -228,7 +218,7 @@ func Attach(pid int, logPath string) (*Handle, error) {
 	go func() {
 		defer close(ch)
 		defer f.Close()
-		pump(&tailReader{f: f, poll: tail, done: closed(exited)}, ch)
+		pump(&tailReader{r: from(f, int64(offset)), poll: tail, done: closed(exited)}, ch)
 		err := ErrExitUnknown
 		if code, _, ok := ExitStatus(logPath); ok {
 			err = nil
@@ -301,35 +291,31 @@ func pump(r io.Reader, ch chan<- Event) error {
 }
 
 // tailReader turns an append-only log file into a blocking stream: on EOF it
-// polls until done() reports the writer has exited, then drains once more (to
-// catch bytes written just before death) and returns io.EOF.
+// polls until done() reports the writer has exited, then returns io.EOF.
 type tailReader struct {
-	f    *os.File
+	r    io.Reader
 	poll time.Duration
 	done func() bool
 }
 
 func (t *tailReader) Read(p []byte) (int, error) {
 	for {
-		n, err := t.f.Read(p)
+		done := t.done() // asked first, so bytes written just before the end are read
+		n, err := t.r.Read(p)
 		if n > 0 {
 			return n, nil
 		}
-		if err != nil && err != io.EOF {
+		if err != io.EOF || done {
 			return 0, err
-		}
-		if t.done() {
-			n, err := t.f.Read(p)
-			if n > 0 {
-				return n, nil
-			}
-			if err != nil && err != io.EOF {
-				return 0, err
-			}
-			return 0, io.EOF
 		}
 		time.Sleep(t.poll)
 	}
+}
+
+// from reads f from offset on, without moving the file position that a child
+// process writing to f shares.
+func from(f *os.File, offset int64) io.Reader {
+	return io.NewSectionReader(f, offset, math.MaxInt64-offset)
 }
 
 // closed adapts a signal channel into the done() predicate tailReader polls.

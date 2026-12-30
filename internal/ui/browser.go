@@ -273,10 +273,6 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // updateTransferFocus handles keys while the transfers panel has scroll focus.
 func (m model) updateTransferFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if len(m.transfers) == 0 {
-		m.focus = focusFiles
-		return m, nil
-	}
 	switch key.String() {
 	case "esc":
 		m.focus = focusFiles
@@ -407,10 +403,6 @@ func (m model) startUpload() (tea.Model, tea.Cmd) {
 	dest := strings.TrimSpace(m.destInput.Value())
 	if dest == "" {
 		m.err = fmt.Errorf("destination is required")
-		return m, nil
-	}
-	if m.session == nil {
-		m.err = fmt.Errorf("not connected")
 		return m, nil
 	}
 	dest = m.session.Resolve(dest)
@@ -629,9 +621,6 @@ func (m *model) clampScroll() {
 	}
 	if m.brCursor >= m.brOffset+rows {
 		m.brOffset = m.brCursor - rows + 1
-	}
-	if m.brOffset < 0 {
-		m.brOffset = 0
 	}
 }
 

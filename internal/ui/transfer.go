@@ -481,9 +481,6 @@ func compactETA(eta string) string {
 
 // transfersHeight is the number of terminal rows the bottom panel occupies.
 func (m model) transfersHeight() int {
-	if len(m.transfers) == 0 {
-		return 0
-	}
 	return len(m.transfers) + 1 // header + one row per transfer
 }
 
@@ -677,11 +674,9 @@ func overlayCenter(base []string, box string, width int) []string {
 	out := make([]string, len(base))
 	copy(out, base)
 	for i, bl := range boxLines {
-		row := start + i
-		if row < 0 || row >= len(out) {
-			continue
+		if row := start + i; row < len(out) {
+			out[row] = overlayLine(out[row], bl, left, boxW)
 		}
-		out[row] = overlayLine(out[row], bl, left, boxW)
 	}
 	return out
 }

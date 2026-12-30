@@ -46,3 +46,10 @@ func TestExpandHome(t *testing.T) {
 		}
 	}
 }
+
+func TestPrintable(t *testing.T) {
+	in := "a\tb\nc\rd\x1b[31m\xffé"
+	if got, want := Printable(in), "a b c d\ufffd[31m\ufffdé"; got != want {
+		t.Errorf("Printable(%q) = %q, want %q", in, got, want)
+	}
+}

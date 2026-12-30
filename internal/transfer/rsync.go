@@ -131,13 +131,3 @@ type Event struct {
 	Done     bool
 	Err      error
 }
-
-// PreviewCommand returns a human-readable approximation of the command rtr will
-// run, for display in the UI before a transfer starts.
-func (j Job) PreviewCommand() string {
-	bin := j.Cfg.Binary
-	if bin == "" {
-		bin = "rsync"
-	}
-	return bin + " " + strings.Join(BuildArgs(j), " ")
-}

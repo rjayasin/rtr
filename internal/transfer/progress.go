@@ -10,11 +10,10 @@ import (
 // Progress is a single sample parsed from rsync's --info=progress2 output, which
 // reports the transfer as a whole (not per-file).
 type Progress struct {
-	BytesRaw string  // as rsync printed it, e.g. "4.59M" or "1,234,567"
-	Bytes    int64   // best-effort parse of BytesRaw
-	Percent  float64 // 0..100
-	Rate     string  // e.g. "11.22MB/s"
-	ETA      string  // remaining time, e.g. "0:00:12"
+	Bytes   int64   // best-effort parse of what rsync printed, e.g. "4.59M" or "1,234,567"
+	Percent float64 // 0..100
+	Rate    string  // e.g. "11.22MB/s"
+	ETA     string  // remaining time, e.g. "0:00:12"
 }
 
 // progress2 lines look like:
@@ -34,7 +33,6 @@ func ParseProgressLine(line string) (p Progress, ok bool) {
 	if m == nil {
 		return Progress{}, false
 	}
-	p.BytesRaw = m[1]
 	p.Bytes = parseBytes(m[1])
 	if pct, err := strconv.Atoi(m[2]); err == nil {
 		p.Percent = float64(pct)
@@ -48,24 +46,19 @@ var unitFactor = map[byte]float64{
 	'K': 1 << 10, 'M': 1 << 20, 'G': 1 << 30, 'T': 1 << 40, 'P': 1 << 50,
 }
 
+// parseBytes reads a size as rsync prints it, or returns 0 if it is malformed.
 func parseBytes(s string) int64 {
 	s = strings.ReplaceAll(s, ",", "")
-	if s == "" {
-		return 0
-	}
-	last := s[len(s)-1]
-	if f, ok := unitFactor[last]; ok {
-		v, err := strconv.ParseFloat(s[:len(s)-1], 64)
-		if err != nil {
-			return 0
-		}
-		return int64(v * f)
+	unit := 1.0
+	if f, ok := unitFactor[s[len(s)-1]]; ok {
+		unit = f
+		s = s[:len(s)-1]
 	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return 0
 	}
-	return int64(v)
+	return int64(v * unit)
 }
 
 // scanCRLF is a bufio.SplitFunc that tokenizes on both '\n' and '\r' so that

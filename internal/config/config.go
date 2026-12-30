@@ -5,7 +5,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,14 +29,6 @@ type Bookmark struct {
 	Identity   string `toml:"identity"`    // private key path (optional; ~ expanded)
 	JumpHost   string `toml:"jump_host"`   // optional ProxyJump, e.g. user@bastion:22
 	SSHAlias   string `toml:"ssh_alias"`   // optional ~/.ssh/config Host to inherit from
-}
-
-// EffectivePort returns the SSH port, defaulting to 22.
-func (b Bookmark) EffectivePort() int {
-	if b.Port == 0 {
-		return 22
-	}
-	return b.Port
 }
 
 // SSHHost is the name to hand to ssh, which looks it up in ~/.ssh/config: the
@@ -163,32 +157,30 @@ func (c *Config) applyDefaults() {
 	}
 }
 
-// Save writes the config back to its path, creating parent directories.
+// Save writes the config back to its path, creating parent directories. A config
+// that was not loaded from a file exists only in memory, and stays there.
 func (c *Config) Save() error {
 	if c.path == "" {
-		p, err := DefaultPath()
-		if err != nil {
-			return err
-		}
-		c.path = p
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
+	return writeFile(c.path, func(w io.Writer) error { return toml.NewEncoder(w).Encode(c) })
+}
+
+// writeFile atomically replaces path with what encode writes, creating parent
+// directories.
+func writeFile(path string, encode func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := c.path + ".tmp"
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	enc := toml.NewEncoder(f)
-	if err := enc.Encode(c); err != nil {
-		f.Close()
+	if err := errors.Join(encode(f), f.Close()); err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, c.path) // atomic replace
+	return os.Rename(tmp, path)
 }
 
 // SetBookmark replaces old with b, or adds b if old is not there, and saves.
@@ -217,7 +209,7 @@ func (c *Config) RemoveBookmark(b Bookmark) error {
 // window or a text editor, so that saving does not undo them.
 func (c *Config) reload() error {
 	if c.path == "" {
-		return nil // never saved
+		return nil // in memory only
 	}
 	cur, err := Load(c.path)
 	if err != nil {

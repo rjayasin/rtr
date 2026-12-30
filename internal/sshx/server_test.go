@@ -2,13 +2,13 @@ package sshx
 
 import (
 	"context"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,94 +17,18 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/rjayasin/rtr/internal/config"
+	"github.com/rjayasin/rtr/internal/sshtest"
 )
-
-// testServer is an SSH server on loopback that serves this machine's files over
-// SFTP and forwards connections, as a jump host does. open counts its clients.
-type testServer struct {
-	port string
-	open chan int // +1 for each client that connects, -1 when it leaves
-}
-
-func startServer(t *testing.T) *testServer {
-	t.Helper()
-	_, hostKey := newKey(t)
-	cfg := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
-	cfg.AddHostKey(hostKey)
-	s := &testServer{open: make(chan int, 16)}
-	addr := listen(t, func(c net.Conn) {
-		conn, chans, reqs, err := ssh.NewServerConn(c, cfg)
-		if err != nil {
-			return
-		}
-		s.open <- 1
-		go ssh.DiscardRequests(reqs)
-		for nc := range chans {
-			go serveChannel(nc)
-		}
-		_ = conn.Wait()
-		s.open <- -1
-	})
-	_, s.port, _ = net.SplitHostPort(addr)
-	return s
-}
-
-func serveChannel(nc ssh.NewChannel) {
-	switch nc.ChannelType() {
-	case "session":
-		ch, reqs, err := nc.Accept()
-		if err != nil {
-			return
-		}
-		for r := range reqs { // the first is the sftp subsystem
-			_ = r.Reply(true, nil)
-			go func() {
-				if srv, err := sftp.NewServer(ch); err == nil {
-					_ = srv.Serve()
-				}
-			}()
-		}
-	case "direct-tcpip":
-		var to struct {
-			Host   string
-			Port   uint32
-			Origin string
-			From   uint32
-		}
-		if err := ssh.Unmarshal(nc.ExtraData(), &to); err != nil {
-			return
-		}
-		out, err := net.Dial("tcp", net.JoinHostPort(to.Host, fmt.Sprint(to.Port)))
-		if err != nil {
-			_ = nc.Reject(ssh.ConnectionFailed, err.Error())
-			return
-		}
-		ch, reqs, err := nc.Accept()
-		if err != nil {
-			return
-		}
-		go ssh.DiscardRequests(reqs)
-		go func() { _, _ = io.Copy(ch, out); ch.Close() }()
-		go func() { _, _ = io.Copy(out, ch); out.Close() }()
-	}
-}
 
 // useServers writes a home directory with a key, and an ssh config in which "box"
 // is reached through "gate".
-func useServers(t *testing.T, box, gate *testServer) (home string) {
+func useServers(t *testing.T, box, gate *sshtest.Server) (home string) {
 	t.Helper()
 	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SSH_AUTH_SOCK", "")
-	priv, _ := newKey(t)
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	key := filepath.Join(home, "key")
-	if err := os.WriteFile(key, pem.EncodeToMemory(block), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	sshtest.WriteKey(t, key)
 	useSSHConfig(t, fmt.Sprintf(`
 Host box
 	HostName 127.0.0.1
@@ -116,18 +40,18 @@ Host gate
 Host *
 	User me
 	IdentityFile %s
-`, box.port, gate.port, key))
+`, box.Port, gate.Port, key))
 	return home
 }
 
 func TestSessionThroughJumpHost(t *testing.T) {
-	box, gate := startServer(t), startServer(t)
+	box, gate := sshtest.Start(t), sshtest.Start(t)
 	useServers(t, box, gate)
 	s, err := Open(context.Background(), config.Bookmark{Host: "box"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := <-gate.open; n != 1 {
+	if n := <-gate.Open; n != 1 {
 		t.Fatal("the jump host was not used")
 	}
 
@@ -169,7 +93,7 @@ func TestSessionThroughJumpHost(t *testing.T) {
 
 	s.Close()
 	select {
-	case <-gate.open:
+	case <-gate.Open:
 	case <-time.After(5 * time.Second):
 		t.Error("the jump host connection stayed open")
 	}
@@ -178,7 +102,7 @@ func TestSessionThroughJumpHost(t *testing.T) {
 
 // The first connection records the host's key; a different one is refused.
 func TestHostKeyPinned(t *testing.T) {
-	box, gate := startServer(t), startServer(t)
+	box, gate := sshtest.Start(t), sshtest.Start(t)
 	home := useServers(t, box, gate)
 	b := config.Bookmark{Host: "gate"}
 	for range 2 {
@@ -193,12 +117,162 @@ func TestHostKeyPinned(t *testing.T) {
 	if err != nil || strings.Count(string(data), "\n") != 1 {
 		t.Fatalf("known_hosts = %q, %v; want one line", data, err)
 	}
-	_, other := newKey(t)
-	line := fmt.Sprintf("[127.0.0.1]:%s %s", gate.port, ssh.MarshalAuthorizedKey(other.PublicKey()))
+	_, other := sshtest.NewKey(t)
+	line := fmt.Sprintf("[127.0.0.1]:%s %s", gate.Port, ssh.MarshalAuthorizedKey(other.PublicKey()))
 	if err := os.WriteFile(known, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(context.Background(), b); err == nil || !strings.Contains(err.Error(), "HOST KEY CHANGED") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOpenErrors(t *testing.T) {
+	gate := sshtest.Start(t)
+	down := sshtest.Listen(t, func(c net.Conn) { c.Close() })
+	_, port, _ := net.SplitHostPort(down)
+	home := useServers(t, &sshtest.Server{Port: port}, gate)
+
+	for name, tc := range map[string]struct {
+		b    config.Bookmark
+		want string
+	}{
+		"no host":              {config.Bookmark{}, "bookmark has no host"},
+		"bad option":           {config.Bookmark{Host: "gate", Port: 99999}, "ssh config: "},
+		"host down":            {config.Bookmark{Host: "box"}, "via jump host gate: "},
+		"jump host down":       {config.Bookmark{Host: "gate", JumpHost: "box"}, "jump host box: "},
+		"first jump host down": {config.Bookmark{Host: "gate", JumpHost: "nowhere.invalid,gate"}, "jump host gate: jump host nowhere.invalid: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Open(context.Background(), tc.b); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q first", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("no sftp", func(t *testing.T) {
+		s := sshtest.StartServing(t, func(ch ssh.Channel) { ch.Close() })
+		if _, err := Open(context.Background(), config.Bookmark{Host: "gate", Port: atoi(t, s.Port)}); err == nil {
+			t.Error("want an error")
+		}
+	})
+	t.Run("known_hosts unusable", func(t *testing.T) {
+		if err := os.RemoveAll(filepath.Join(home, ".ssh")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".ssh"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(context.Background(), config.Bookmark{Host: "gate"}); err == nil {
+			t.Error("want an error")
+		}
+	})
+}
+
+func atoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A key marked @revoked in known_hosts is refused, not trusted again.
+func TestRevokedHostKey(t *testing.T) {
+	gate := sshtest.Start(t)
+	home := useServers(t, gate, gate)
+	b := config.Bookmark{Host: "gate"}
+	s, err := Open(context.Background(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	known := filepath.Join(home, ".ssh/known_hosts")
+	line, err := os.ReadFile(known)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(known, append([]byte("@revoked "), line...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(context.Background(), b); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestResolvePath(t *testing.T) {
+	gate := sshtest.Start(t)
+	useServers(t, gate, gate)
+	s, err := Open(context.Background(), config.Bookmark{Host: "gate", RemotePath: "~/sub/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	home, err := os.Getwd() // where the server runs
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.Home(), filepath.Join(home, "sub"); got != want {
+		t.Errorf("Home() = %q, want %q", got, want)
+	}
+	for p, want := range map[string]string{"~": home, "": home, "x": home + "/x", "/a/../b": "/b"} {
+		if got := s.Resolve(p); got != want {
+			t.Errorf("Resolve(%q) = %q, want %q", p, got, want)
+		}
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if _, err := s.List(missing); err == nil {
+		t.Error("List of a missing directory should fail")
+	}
+	if n := s.PathSize(context.Background(), missing); n != 0 {
+		t.Errorf("PathSize of a missing path = %d", n)
+	}
+	if err := s.Remove(missing); err == nil {
+		t.Error("Remove of a missing file should fail")
+	}
+}
+
+type badNames struct{ sftp.FileLister }
+
+func (badNames) Filelist(*sftp.Request) (sftp.ListerAt, error) { return badNames{}, nil }
+
+func (badNames) ListAt(out []os.FileInfo, offset int64) (int, error) {
+	names := []string{"x/..", "", "/", "ok"} // the client keeps only the last element
+	if offset > 0 {
+		return 0, io.EOF
+	}
+	for i, n := range names {
+		out[i] = fakeInfo{name: n}
+	}
+	return len(names), io.EOF
+}
+
+// A hostile server must not be able to list the directory itself or its parent.
+func TestListDropsPathsOutsideDir(t *testing.T) {
+	srv := sshtest.StartServing(t, func(ch ssh.Channel) {
+		h := sftp.InMemHandler()
+		h.FileList = badNames{}
+		_ = sftp.NewRequestServer(ch, h).Serve()
+	})
+	useServers(t, srv, srv)
+	s, err := Open(context.Background(), config.Bookmark{Host: "gate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	entries, err := s.List("/dir")
+	if err != nil || len(entries) != 1 || entries[0].Path != "/dir/ok" {
+		t.Errorf("List() = %+v, %v; want only /dir/ok", entries, err)
+	}
+}
+
+// Cancelling must also work after the login, while SFTP is still starting.
+func TestCancelWhileSFTPStarts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := sshtest.StartServing(t, func(ssh.Channel) { cancel() }) // never answers
+	useServers(t, srv, srv)
+	if _, err := Open(ctx, config.Bookmark{Host: "gate"}); err == nil {
+		t.Error("want an error")
 	}
 }

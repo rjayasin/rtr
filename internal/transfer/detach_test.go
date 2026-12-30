@@ -146,7 +146,7 @@ func TestTailReader(t *testing.T) {
 	defer f.Close()
 
 	done := false
-	tr := &tailReader{f: f, poll: time.Millisecond, done: func() bool { return done }}
+	tr := &tailReader{r: f, poll: time.Millisecond, done: func() bool { return done }}
 
 	buf := make([]byte, 16)
 	n, err := tr.Read(buf)
