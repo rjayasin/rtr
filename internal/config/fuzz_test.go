@@ -49,7 +49,7 @@ func FuzzPendingTransfersRoundTrip(f *testing.F) {
 	f.Add("/data/<&>\u2028\x00", "/d\xff", "")
 	f.Fuzz(func(t *testing.T, src, dest, remove string) {
 		in := []PendingTransfer{{ID: "k", Sources: []string{src, "/ok"}, Dest: dest,
-			CleanupRemove: []string{remove}, CleanupGlobs: []string{remove + ".??????"}}}
+			CleanupRemove: []string{remove}}}
 		p := filepath.Join(t.TempDir(), "transfers.json")
 		if err := SavePendingTransfers(p, in); err != nil {
 			t.Fatal(err)

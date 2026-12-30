@@ -135,9 +135,21 @@ func (s *Session) RemoveAll(p string) error {
 	return s.sftp.RemoveAll(p)
 }
 
-// Glob expands a remote glob pattern, used to find rsync's temp files.
-func (s *Session) Glob(pattern string) ([]string, error) {
-	return s.sftp.Glob(pattern)
+// Remove deletes a remote file or an empty directory.
+func (s *Session) Remove(p string) error {
+	return s.sftp.Remove(p)
+}
+
+// RemoveDirsNamed deletes every directory called name beneath root, without
+// following symlinks. Like RemoveAll it is best-effort.
+func (s *Session) RemoveDirsNamed(root, name string) {
+	w := s.sftp.Walk(root)
+	for w.Step() {
+		if w.Err() == nil && w.Stat().IsDir() && path.Base(w.Path()) == name {
+			s.sftp.RemoveAll(w.Path())
+			w.SkipDir()
+		}
+	}
 }
 
 // Close tears down the SFTP and SSH connections.

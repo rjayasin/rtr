@@ -24,12 +24,11 @@ type PendingTransfer struct {
 	StartedAt time.Time `json:"started_at,omitempty"`
 
 	// Partial-file cleanup applied if the transfer is cancelled: destination
-	// entries the job newly created plus rsync temp-file globs. Computed when
+	// entries the job newly created. Computed when
 	// the transfer was first queued (a partial already on disk at resume time
 	// would otherwise look pre-existing) and carried across restarts so
 	// cancelling a resumed transfer cleans up like cancelling a fresh one.
 	CleanupRemove []string `json:"cleanup_remove,omitempty"`
-	CleanupGlobs  []string `json:"cleanup_globs,omitempty"`
 }
 
 // journalEntry is the on-disk form of a PendingTransfer. JSON strings cannot
@@ -44,19 +43,18 @@ type rawPaths struct {
 	Sources       [][]byte `json:"sources,omitempty"`
 	Dest          []byte   `json:"dest,omitempty"`
 	CleanupRemove [][]byte `json:"cleanup_remove,omitempty"`
-	CleanupGlobs  [][]byte `json:"cleanup_globs,omitempty"`
 }
 
 func toJournal(p PendingTransfer) journalEntry {
 	e := journalEntry{PendingTransfer: p}
 	valid := utf8.ValidString(p.Dest)
-	for _, list := range [][]string{p.Sources, p.CleanupRemove, p.CleanupGlobs} {
+	for _, list := range [][]string{p.Sources, p.CleanupRemove} {
 		for _, s := range list {
 			valid = valid && utf8.ValidString(s)
 		}
 	}
 	if !valid {
-		e.Raw = &rawPaths{toBytes(p.Sources), []byte(p.Dest), toBytes(p.CleanupRemove), toBytes(p.CleanupGlobs)}
+		e.Raw = &rawPaths{toBytes(p.Sources), []byte(p.Dest), toBytes(p.CleanupRemove)}
 	}
 	return e
 }
@@ -65,7 +63,7 @@ func (e journalEntry) transfer() PendingTransfer {
 	p := e.PendingTransfer
 	if e.Raw != nil {
 		p.Sources, p.Dest = toStrings(e.Raw.Sources), string(e.Raw.Dest)
-		p.CleanupRemove, p.CleanupGlobs = toStrings(e.Raw.CleanupRemove), toStrings(e.Raw.CleanupGlobs)
+		p.CleanupRemove = toStrings(e.Raw.CleanupRemove)
 	}
 	return p
 }

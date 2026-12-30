@@ -201,7 +201,6 @@ func New(cfg *config.Config, version string) model {
 				logPath:       logPath,
 				startedAt:     p.StartedAt,
 				cleanupRemove: p.CleanupRemove,
-				cleanupGlobs:  p.CleanupGlobs,
 			})
 			m.nextXfer++
 		}
@@ -536,11 +535,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if x.cancelled {
 				// Cancelled while rsync was still being spawned, so there was no
 				// process to kill yet.
-				_ = msg.handle.Kill()
+				msg.handle.Stop()
 			}
 			return m, waitEvCmd(msg.id, msg.handle.Events)
 		}
-		msg.handle.Kill() // transfer was cleared before it started; stop the process
+		msg.handle.Stop() // transfer was cleared before it started; stop the process
 		return m, nil
 
 	case evMsg:

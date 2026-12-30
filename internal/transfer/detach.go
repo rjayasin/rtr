@@ -22,6 +22,7 @@ var ErrExitUnknown = errors.New("transfer: process ended; exit status unknown")
 var (
 	tailPoll     = 200 * time.Millisecond // log-file tail when no new bytes
 	livenessPoll = time.Second            // attached-pid existence check
+	stopGrace    = 5 * time.Second        // how long Stop waits before SIGKILL
 )
 
 // Handle is one running rsync process, detached from rtr so it survives rtr
@@ -33,15 +34,24 @@ type Handle struct {
 	Events  <-chan Event
 }
 
-// Kill SIGKILLs the whole process group. rsync is spawned with Setsid, so its
-// pid is also its pgid and this takes down rsync's forked workers and ssh too.
-// A process that is already gone is not an error.
-func (h *Handle) Kill() error {
-	err := syscall.Kill(-h.PID, syscall.SIGKILL)
-	if err == syscall.ESRCH {
-		return nil
+// Stop asks the whole process group to exit and returns at once. rsync is
+// spawned with Setsid, so its pid is also its pgid and this reaches its forked
+// workers and ssh too. SIGTERM lets rsync clean up its own temp files; a group
+// still alive after stopGrace is SIGKILLed.
+func (h *Handle) Stop() {
+	if syscall.Kill(-h.PID, syscall.SIGTERM) != nil {
+		return // already gone
 	}
-	return err
+	grace := stopGrace // snapshot: tests shorten the package var
+	go func() {
+		for deadline := time.Now().Add(grace); time.Now().Before(deadline); {
+			time.Sleep(50 * time.Millisecond)
+			if syscall.Kill(-h.PID, 0) != nil {
+				return
+			}
+		}
+		_ = syscall.Kill(-h.PID, syscall.SIGKILL)
+	}()
 }
 
 // StartDetached launches rsync in its own session with stdout+stderr written

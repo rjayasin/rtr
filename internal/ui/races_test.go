@@ -32,8 +32,8 @@ func TestCancelBeforeStartedKillsProcess(t *testing.T) {
 	m.Update(startedMsg{id: 0, handle: &transfer.Handle{PID: cmd.Process.Pid, Events: ch}})
 
 	var exit *exec.ExitError
-	if err := cmd.Wait(); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-		t.Errorf("process ended with %v, want SIGKILL", err)
+	if err := cmd.Wait(); !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGTERM {
+		t.Errorf("process ended with %v, want SIGTERM", err)
 	}
 }
 

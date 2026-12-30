@@ -26,29 +26,57 @@ func TestCancelCleanup(t *testing.T) {
 	}
 
 	// At job start, new.bin does not exist yet; keep.txt does.
-	remove, globs := cleanupTargets(dir, []string{"/remote/new.bin", "/remote/keep.txt"})
+	remove := cleanupTargets(dir, []string{"/remote/new.bin", "/remote/keep.txt"})
 	if len(remove) != 1 || remove[0] != filepath.Join(dir, "new.bin") {
 		t.Fatalf("remove = %v, want [<dir>/new.bin]", remove)
 	}
 
-	// Simulate rsync writing the partial file and a temp file, then cleanup.
+	// Simulate interrupted files kept in rsync's partial directory, then cleanup.
 	partial := filepath.Join(dir, "new.bin")
-	tmp := filepath.Join(dir, ".new.bin.AbC123")
+	tmp := filepath.Join(dir, transfer.PartialDir, "keep.txt")
+	if err := os.Mkdir(filepath.Dir(tmp), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range []string{partial, tmp} {
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cleanupPartial(&xfer{cleanupRemove: remove, cleanupGlobs: globs})
+	cleanupPartial(&xfer{dest: dir, sources: []string{"/remote/new.bin", "/remote/keep.txt"}, cleanupRemove: remove})
 
 	if _, err := os.Stat(partial); !errors.Is(err, os.ErrNotExist) {
 		t.Error("partial file should be removed")
 	}
 	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
-		t.Error("rsync temp file should be removed")
+		t.Error("rsync partial file should be removed")
 	}
 	if _, err := os.Stat(existing); err != nil {
 		t.Error("pre-existing file must be preserved")
+	}
+}
+
+// Cancelling a transfer into a directory that already existed clears the
+// partial directories rsync made inside it and nothing else, including files
+// that merely look like rsync's temp files.
+func TestCancelCleanupInsideExistingDir(t *testing.T) {
+	dir := t.TempDir()
+	keep := filepath.Join(dir, "album", "sub", ".a.backup")
+	partial := filepath.Join(dir, "album", "sub", transfer.PartialDir, "a")
+	for _, p := range []string{keep, partial} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sources := []string{"/remote/album"}
+	cleanupPartial(&xfer{dest: dir, sources: sources, cleanupRemove: cleanupTargets(dir, sources)})
+	if _, err := os.Stat(filepath.Dir(partial)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("nested partial directory should be removed")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Error("unrelated file must be preserved")
 	}
 }
 
@@ -205,7 +233,10 @@ func TestResumeRestoresTransfers(t *testing.T) {
 func TestResumedCancelCleansPartials(t *testing.T) {
 	dl := t.TempDir()
 	partial := filepath.Join(dl, "new.bin")
-	tmp := filepath.Join(dl, ".new.bin.AbC123")
+	tmp := filepath.Join(dl, transfer.PartialDir, "new.bin")
+	if err := os.Mkdir(filepath.Dir(tmp), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	cfgDir := t.TempDir()
 	cfgPath := filepath.Join(cfgDir, "config.toml")
@@ -219,13 +250,12 @@ func TestResumedCancelCleansPartials(t *testing.T) {
 		Sources:       []string{"/r/new.bin"},
 		Dest:          dl,
 		CleanupRemove: []string{partial},
-		CleanupGlobs:  []string{filepath.Join(dl, ".new.bin.??????")},
 	}}
 	if err := config.SavePendingTransfers(config.TransfersPath(cfgPath), pend); err != nil {
 		t.Fatal(err)
 	}
 
-	// The partial download and rsync temp file left by the previous run.
+	// The partial download and rsync partial file left by the previous run.
 	for _, p := range []string{partial, tmp} {
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
