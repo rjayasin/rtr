@@ -200,7 +200,7 @@ func (m model) updateFileFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if e, ok := m.current(); ok {
 			toggle(m.selected, e.Path)
 		}
-	case "left", "h", "backspace":
+	case "left", "backspace":
 		parent := path.Dir(m.cwd)
 		if parent != m.cwd {
 			cmd := m.navigate(parent)
@@ -615,7 +615,7 @@ func (m *model) closeSession() {
 
 // clampScroll keeps the cursor within the visible window.
 func (m *model) clampScroll() {
-	rows := m.visibleRows()
+	rows, _ := m.paneRows()
 	if m.brCursor < m.brOffset {
 		m.brOffset = m.brCursor
 	}
@@ -624,6 +624,33 @@ func (m *model) clampScroll() {
 	}
 }
 
+// refitPanes adjusts both scroll offsets after the panes change height: the
+// cursors stay in view, and a pane that grew shows more entries, not blank rows.
+func (m *model) refitPanes() {
+	remote, local := m.paneRows()
+	m.brOffset = min(m.brOffset, max(len(m.displayedEntries())-remote, 0))
+	m.localOffset = min(m.localOffset, max(len(m.displayedLocalEntries())-local, 0))
+	m.clampScroll()
+	m.clampLocalScroll()
+}
+
+// paneRows is how many listing rows the remote and local panes each show. Side
+// by side both get visibleRows; stacked they share the same body height, less
+// the second header and the divider, with any odd row going to the top pane.
+func (m model) paneRows() (remote, local int) {
+	rows := m.visibleRows()
+	if !m.localActive || !m.stacked {
+		return rows, rows
+	}
+	rows-- // the body is rows+2 lines; two headers and a divider take three
+	top, bottom := rows-rows/2, rows/2
+	if m.localLeft {
+		return bottom, top
+	}
+	return top, bottom
+}
+
+// visibleRows is how many listing rows fit in a pane of the body's full height.
 func (m model) visibleRows() int {
 	// chrome: breadcrumb + blank = 2 lines, plus the status row when it has
 	// something to say. When there are transfers, add the divider plus the panel.
@@ -713,7 +740,7 @@ func (m model) viewBrowser() string {
 
 	var body []string
 	if m.localActive {
-		body = m.browserColumns(common)
+		body = m.browserPanes(common)
 	} else {
 		breadcrumb := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+util.Printable(m.cwd)) + searchSuffix(m.searchActive, m.searchInput.Value())
 		body = append([]string{breadcrumb, ""}, m.listLines(m.visibleRows(), max(m.width, 1), common)...)

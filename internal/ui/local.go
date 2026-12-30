@@ -40,6 +40,7 @@ func (m model) toggleLocal() model {
 		if m.focus == focusLocal {
 			m.focus = focusFiles
 		}
+		m.refitPanes()
 		return m
 	}
 	m.localActive = true
@@ -48,6 +49,7 @@ func (m model) toggleLocal() model {
 	}
 	m.loadLocal()
 	m.focus = focusLocal
+	m.refitPanes()
 	return m
 }
 
@@ -66,6 +68,7 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.localActive = false
 		m.focus = focusFiles
+		m.refitPanes()
 		return m, nil
 	case "/":
 		m.localSearchActive = true
@@ -96,7 +99,7 @@ func (m model) updateLocalFocus(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		m.localSelected = map[string]bool{}
-	case "left", "h", "backspace":
+	case "left", "backspace":
 		if parent := filepath.Dir(m.localCwd); parent != m.localCwd {
 			m.enterLocalDir(parent)
 		}
@@ -301,7 +304,7 @@ func (m model) currentLocal() (localEntry, bool) {
 
 // clampLocalScroll keeps the local cursor within the visible window.
 func (m *model) clampLocalScroll() {
-	rows := m.visibleRows()
+	_, rows := m.paneRows()
 	if m.localCursor < m.localOffset {
 		m.localOffset = m.localCursor
 	}
@@ -385,12 +388,30 @@ func (m model) localListLines(rows, width int, common map[string]bool) []string 
 	return out[:rows]
 }
 
-// browserColumns renders the remote and local listings side by side, separated
-// by a vertical divider: remote on the left, unless `L` has swapped local there.
-// Each column carries its own breadcrumb header, so the combined block is the
-// same height as the single-pane body (rows + 2).
-func (m model) browserColumns(common map[string]bool) []string {
-	rows := m.visibleRows()
+// browserPanes renders the remote and local listings together, each under its
+// own breadcrumb header: side by side with remote on the left, or stacked with
+// remote on top once `h` is pressed. `L` swaps the two in either layout. The
+// combined block is the same height as the single-pane body (visibleRows + 2).
+func (m model) browserPanes(common map[string]bool) []string {
+	remoteHead := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+util.Printable(m.cwd)) + searchSuffix(m.searchActive, m.searchInput.Value())
+	localHead := m.sectionLabel(focusLocal, m.localName) + dimStyle.Render(" "+util.Printable(m.localCwd)) + searchSuffix(m.localSearchActive, m.localSearchInput.Value())
+	remoteRows, localRows := m.paneRows()
+
+	if m.stacked {
+		// No blank under the headers here: the rows are worth more to the lists.
+		w := max(m.width, 1)
+		top := append([]string{remoteHead}, m.listLines(remoteRows, w, common)...)
+		bottom := append([]string{localHead}, m.localListLines(localRows, w, common)...)
+		if m.localLeft {
+			top, bottom = bottom, top
+		}
+		out := append(append(top, dividerLine(w)), bottom...)
+		for i := range out {
+			out[i] = ansi.Truncate(out[i], w, "…")
+		}
+		return out
+	}
+
 	const sep = " │ "
 	lw := (m.width - len(sep)) / 2
 	if lw < 12 {
@@ -401,15 +422,13 @@ func (m model) browserColumns(common map[string]bool) []string {
 		rw = 12
 	}
 
-	remoteHead := m.sectionLabel(focusFiles, m.remoteName()) + dimStyle.Render(" "+util.Printable(m.cwd)) + searchSuffix(m.searchActive, m.searchInput.Value())
-	localHead := m.sectionLabel(focusLocal, m.localName) + dimStyle.Render(" "+util.Printable(m.localCwd)) + searchSuffix(m.localSearchActive, m.localSearchInput.Value())
 	var left, right []string
 	if m.localLeft {
-		left = append([]string{localHead, ""}, m.localListLines(rows, lw, common)...)
-		right = append([]string{remoteHead, ""}, m.listLines(rows, rw, common)...)
+		left = append([]string{localHead, ""}, m.localListLines(localRows, lw, common)...)
+		right = append([]string{remoteHead, ""}, m.listLines(remoteRows, rw, common)...)
 	} else {
-		left = append([]string{remoteHead, ""}, m.listLines(rows, lw, common)...)
-		right = append([]string{localHead, ""}, m.localListLines(rows, rw, common)...)
+		left = append([]string{remoteHead, ""}, m.listLines(remoteRows, lw, common)...)
+		right = append([]string{localHead, ""}, m.localListLines(localRows, rw, common)...)
 	}
 
 	out := make([]string, len(left))

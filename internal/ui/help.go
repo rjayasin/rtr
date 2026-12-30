@@ -73,6 +73,7 @@ func (m model) helpGroups() []keyGroup {
 			{".", "toggle hidden files"},
 			{"l", "toggle local pane"},
 			{"L", "swap remote and local panes"},
+			{"h", "toggle stacking the panes"},
 			{"~", "toggle compare"},
 		}},
 		transfers,
