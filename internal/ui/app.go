@@ -213,13 +213,14 @@ func New(cfg *config.Config, version string) model {
 // journaled transfer references — leftovers from a crash or a journal write
 // that never happened.
 func (m model) sweepOrphanLogs() {
-	logs, err := filepath.Glob(filepath.Join(m.xferLogDir, "*.log"))
+	logs, err := filepath.Glob(filepath.Join(m.xferLogDir, "*.log*")) // and exit files
 	if err != nil {
 		return
 	}
 	inUse := map[string]bool{}
 	for _, x := range m.transfers {
 		inUse[x.logPath] = true
+		inUse[transfer.ExitPath(x.logPath)] = true
 	}
 	for _, l := range logs {
 		if !inUse[l] {
@@ -437,8 +438,13 @@ func (m model) Init() tea.Cmd {
 	for _, x := range m.transfers { // resume transfers restored in New
 		if transfer.Alive(x.pid, m.cfg.Rsync.Binary) {
 			cmds = append(cmds, attachCmd(x.id, x.job(m.cfg.Rsync), x.pid, x.logPath))
+			continue
+		}
+		x.pid = 0 // dead, and possibly reused: cancelling must not signal it
+		if code, _, ok := transfer.ExitStatus(x.logPath); ok && code == 0 {
+			// It finished while rtr was closed: show it as done, don't rerun it.
+			cmds = append(cmds, attachCmd(x.id, x.job(m.cfg.Rsync), 0, x.logPath))
 		} else {
-			x.pid = 0 // dead, and possibly reused: cancelling must not signal it
 			cmds = append(cmds, startCmd(x.id, x.job(m.cfg.Rsync), x.logPath))
 		}
 	}

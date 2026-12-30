@@ -3,6 +3,7 @@ package transfer
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -14,8 +15,8 @@ import (
 )
 
 // ErrExitUnknown is the Done.Err reported for an attached process whose exit
-// status could not be observed (it was not our child). The caller should
-// respawn once with --partial to finish and verify the transfer.
+// status could not be observed (it was not our child and left no exit file,
+// e.g. it was killed). The caller should respawn once with --partial to finish and verify the transfer.
 var ErrExitUnknown = errors.New("transfer: process ended; exit status unknown")
 
 // Poll cadences, as variables so tests can shorten them.
@@ -24,6 +25,31 @@ var (
 	livenessPoll = time.Second            // attached-pid existence check
 	stopGrace    = 5 * time.Second        // how long Stop waits before SIGKILL
 )
+
+// ExitPath is where the exit status of the transfer logging to logPath is
+// written once it ends, so a later rtr can tell whether it succeeded.
+func ExitPath(logPath string) string { return logPath + ".exit" }
+
+// ExitStatus reads the status left at ExitPath. ok is false if the transfer has
+// not ended or was killed before it could be written.
+func ExitStatus(logPath string) (code int, at time.Time, ok bool) {
+	data, err := os.ReadFile(ExitPath(logPath))
+	if err != nil || !strings.HasSuffix(string(data), "\n") {
+		return 0, time.Time{}, false // absent, or still being written
+	}
+	code, err = strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return 0, time.Time{}, false
+	}
+	if fi, err := os.Stat(ExitPath(logPath)); err == nil {
+		at = fi.ModTime()
+	}
+	return code, at, true
+}
+
+// exitWrapper runs its arguments and writes their exit status to $0. The shell
+// outlives a SIGTERM to the group, so rsync gets to finish its own cleanup.
+const exitWrapper = `trap : TERM; "$@"; s=$?; echo $s > "$0"; exit $s`
 
 // Handle is one running rsync process, detached from rtr so it survives rtr
 // exiting. Progress is read by tailing LogPath; Events carries the parsed
@@ -39,6 +65,9 @@ type Handle struct {
 // workers and ssh too. SIGTERM lets rsync clean up its own temp files; a group
 // still alive after stopGrace is SIGKILLed.
 func (h *Handle) Stop() {
+	if h.PID <= 0 {
+		return // already ended; kill(-0) would signal rtr's own group
+	}
 	if syscall.Kill(-h.PID, syscall.SIGTERM) != nil {
 		return // already gone
 	}
@@ -64,8 +93,16 @@ func StartDetached(j Job, logPath string) (*Handle, error) {
 	if bin == "" {
 		bin = "rsync"
 	}
+	// The shell would only report a missing binary as status 127.
+	bin, err := exec.LookPath(bin)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return nil, err
+	}
+	if err := os.Remove(ExitPath(logPath)); err != nil && !os.IsNotExist(err) {
+		return nil, err // a stale status would pass for this run's
 	}
 	logW, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -77,7 +114,8 @@ func StartDetached(j Job, logPath string) (*Handle, error) {
 		return nil, err
 	}
 
-	cmd := exec.Command(bin, BuildArgs(j)...)
+	args := append([]string{"-c", exitWrapper, ExitPath(logPath), bin}, BuildArgs(j)...)
+	cmd := exec.Command("sh", args...)
 	// Setsid detaches rsync into its own session: it keeps running when rtr
 	// exits (reparenting to init) and, as session leader, pid == pgid, so
 	// killing -pid still takes down the workers rsync forks and its ssh
@@ -125,9 +163,10 @@ func StartDetached(j Job, logPath string) (*Handle, error) {
 // scans the existing log synchronously, coalescing it into at most one Line
 // and one Progress event (so a long history never floods the UI's
 // one-event-per-frame pump), then live-tails the log while polling pid
-// liveness. Events ends with Done{Err: ErrExitUnknown} when the pid dies —
-// the process is not our child, so its exit status is unobservable and the
-// caller should respawn once to finish/verify. A missing or unreadable log is
+// liveness. The process is not our child, so when it ends its status comes from
+// the exit file; without one, Events ends with Done{Err: ErrExitUnknown} and the
+// caller should respawn once to finish/verify. A pid of 0 replays a transfer
+// that already ended. A missing or unreadable log is
 // returned as an error so the caller can fall back to a fresh spawn.
 func Attach(pid int, logPath string) (*Handle, error) {
 	f, err := os.Open(logPath)
@@ -178,7 +217,10 @@ func Attach(pid int, logPath string) (*Handle, error) {
 	exited := make(chan struct{})
 	go func() {
 		defer close(exited)
-		for syscall.Kill(pid, 0) == nil {
+		for {
+			if _, _, ok := ExitStatus(logPath); ok || pid <= 0 || syscall.Kill(pid, 0) != nil {
+				return
+			}
 			time.Sleep(live)
 		}
 	}()
@@ -187,7 +229,14 @@ func Attach(pid int, logPath string) (*Handle, error) {
 		defer close(ch)
 		defer f.Close()
 		pump(&tailReader{f: f, poll: tail, done: closed(exited)}, ch)
-		ch <- Event{Done: true, Err: ErrExitUnknown}
+		err := ErrExitUnknown
+		if code, _, ok := ExitStatus(logPath); ok {
+			err = nil
+			if code != 0 {
+				err = fmt.Errorf("exit status %d", code)
+			}
+		}
+		ch <- Event{Done: true, Err: err}
 	}()
 	return &Handle{PID: pid, LogPath: logPath, Events: ch}, nil
 }

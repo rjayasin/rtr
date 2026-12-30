@@ -180,13 +180,18 @@ func (m model) handleEvent(id int, ev transfer.Event) (tea.Model, tea.Cmd) {
 		}
 		x.done = true
 		x.finishedAt = time.Now()
+		if _, at, ok := transfer.ExitStatus(x.logPath); ok {
+			x.finishedAt = at // may have ended while rtr was closed
+		}
 		x.err = ev.Err
 		if ev.Err == nil {
 			x.pct = 100
 		}
 		x.handle = nil
 		if x.logPath != "" {
-			os.Remove(x.logPath) // the log has no further use once the transfer ends
+			// Neither file has any further use once the transfer ends.
+			os.Remove(x.logPath)
+			os.Remove(transfer.ExitPath(x.logPath))
 		}
 		// The process has now exited, so it is safe to remove the partial files it
 		// left behind. A download's partials are local and cleaned immediately; an
