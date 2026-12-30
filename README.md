@@ -37,11 +37,11 @@ rtr version              # print the version
 
 | Screen     | Keys |
 |------------|------|
-| Bookmarks  | `↑/↓` move<br>`enter` connect<br>`esc` cancel connecting<br>`n` new<br>`e` edit<br>`d` delete<br>`tab` focus transfers<br>`?` show all keys<br>`q` quit |
-| Browser    | `↑/↓` move<br>`→` open dir<br>`←` up<br>`x`/`space` select (checkboxes appear once something is selected)<br>`a` all<br>`c` clear<br>`/` search<br>`l` toggle local pane<br>`L` swap the remote and local panes<br>`~` toggle compare<br>`t` sort by time (toggle newest/oldest)<br>`n` sort by name (toggle A→Z/Z→A)<br>`s` sort by size (toggle largest/smallest; directories go last)<br>`.` toggle hidden files<br>`enter` download<br>`tab`/`shift+tab` switch pane (forward/back)<br>`?` show all keys<br>`r` refresh (or reconnect after the connection drops)<br>`esc` disconnect (or clear filter/selection first) |
+| Bookmarks  | `↑/↓` move<br>`enter` connect<br>`esc` cancel connecting<br>`n` new<br>`e` edit<br>`d` delete (asks first)<br>`tab` focus transfers<br>`?` show all keys<br>`q` quit |
+| Browser    | `↑/↓` move<br>`→` open dir<br>`←` up<br>`x`/`space` select (checkboxes appear once something is selected)<br>`a` all<br>`c` clear<br>`/` search<br>`l` toggle local pane<br>`L` swap the remote and local panes<br>`~` toggle compare<br>`t` sort by time (toggle newest/oldest)<br>`n` sort by name (toggle A→Z/Z→A)<br>`s` sort by size (toggle largest/smallest; directories go last)<br>`.` toggle hidden files<br>`enter` download (or upload, from the local pane)<br>`tab`/`shift+tab` switch pane (forward/back)<br>`?` show all keys<br>`r` refresh (or reconnect after the connection drops)<br>`esc` disconnect (or clear filter/selection first) |
 | Search (`/`) | type to filter by name (case-insensitive, matches anywhere)<br>`enter` accept and return to the list<br>`esc` clear |
 | Compare (`~`) | with the local pane open, dims files that exist in **both** panes and moves them to the bottom of each pane, below the files that exist in only one; each group keeps the pane's sort order |
-| Transfers (`tab`) | `↑/↓` select<br>`c` cancel highlighted<br>`x` clear finished<br>`tab`/`esc` back |
+| Transfers (`tab`) | `↑/↓` select<br>`c` cancel highlighted<br>`r` retry a failed transfer<br>`x` clear finished<br>`tab`/`esc` back |
 
 rtr records in-progress downloads and uploads in `transfers.json`, next to the
 config file. If you quit or rtr is interrupted, it resumes them on the next
@@ -70,11 +70,15 @@ you add in the UI to it.
 
 [[bookmarks]]
   name      = "box"
-  ssh_alias = "box"   # inherit HostName/User/Port/IdentityFile from ~/.ssh/config
+  ssh_alias = "box"   # take everything from this Host in ~/.ssh/config
 ```
 
-For authentication, rtr tries `ssh-agent` first, then the bookmark's identity
-file, then the default keys `~/.ssh/id_{ed25519,ecdsa,rsa}`. It checks host keys
+Hosts and jump hosts are looked up in `~/.ssh/config` by `ssh` itself, so
+`HostName`, `ProxyJump`, `Match` and `Include` all apply. Settings in the bookmark
+take precedence.
+
+For authentication, rtr tries the identity file from the bookmark or
+`~/.ssh/config` first, then `ssh-agent`, then the default keys `~/.ssh/id_{ed25519,ecdsa,rsa}`. It checks host keys
 against `~/.ssh/known_hosts`: it trusts an unknown host the first time you
 connect and rejects a host whose key has changed.
 

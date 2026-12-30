@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/rjayasin/rtr/internal/config"
 	"github.com/rjayasin/rtr/internal/sshx"
@@ -43,22 +44,23 @@ type model struct {
 	form formState
 
 	// browser
-	session    *sshx.Session
-	cwd        string
-	entries    []sshx.Entry
-	brCursor   int
-	brOffset   int
-	scrollMem  map[string]int // remembered scroll offset per directory, restored on the way back up
-	selected   map[string]bool
-	connecting bool
-	connID     int                // latest connection attempt; replies to others are dropped
-	cancelConn context.CancelFunc // abandons that attempt
-	navID      int                // latest directory change; replies to others are dropped
-	lost       bool               // the connection dropped; r reconnects
-	spinner    spinner.Model
-	sortMode   sortMode
-	focus      focusArea // which pane the arrow keys scroll
-	xferCursor int       // highlighted transfer when focus is on the panel
+	session       *sshx.Session
+	cwd           string
+	entries       []sshx.Entry
+	brCursor      int
+	brOffset      int
+	scrollMem     map[string]int // remembered scroll offset per directory, restored on the way back up
+	selected      map[string]bool
+	localSelected map[string]bool // checked in the local pane, by full path
+	connecting    bool
+	connID        int                // latest connection attempt; replies to others are dropped
+	cancelConn    context.CancelFunc // abandons that attempt
+	navID         int                // latest directory change; replies to others are dropped
+	lost          bool               // the connection dropped; r reconnects
+	spinner       spinner.Model
+	sortMode      sortMode
+	focus         focusArea // which pane the arrow keys scroll
+	xferCursor    int       // highlighted transfer when focus is on the panel
 
 	// destination popover (overlaid on the browser); shared by downloads (from the
 	// remote pane) and uploads (from the local pane, when destUpload is set).
@@ -109,7 +111,8 @@ type model struct {
 	xferLogDir        string         // per-transfer rsync log files (transfers/ beside the config)
 	confirmQuit       bool           // showing the "quit with downloads running?" prompt
 	confirmDisconnect bool           // showing the "disconnect from host?" prompt
-	disconnectChoice  int            // selected button in the disconnect prompt: 0=Yes, 1=No
+	confirmDelete     bool           // showing the "delete bookmark?" prompt
+	confirmChoice     int            // selected button in those prompts: 0=Yes, 1=No
 
 	status string
 	err    error
@@ -162,6 +165,7 @@ func New(cfg *config.Config, version string) model {
 		cfg:              cfg,
 		screen:           screenBookmarks,
 		selected:         map[string]bool{},
+		localSelected:    map[string]bool{},
 		scrollMem:        map[string]int{},
 		localScrollMem:   map[string]int{},
 		localName:        localHostName(),
@@ -707,25 +711,29 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		}
 	}
 
-	if m.confirmDisconnect {
+	if m.confirmDisconnect || m.confirmDelete {
+		accept := false
 		switch ks {
 		case "left", "right", "tab", "shift+tab":
-			m.disconnectChoice ^= 1 // toggle between Yes (0) and No (1)
+			m.confirmChoice ^= 1 // toggle between Yes (0) and No (1)
 			return m, nil, true
 		case "enter":
-			if m.disconnectChoice == 0 {
-				return m.doDisconnect(), nil, true
-			}
-			m.confirmDisconnect = false
-			return m, nil, true
+			accept = m.confirmChoice == 0
 		case "y", "Y":
-			return m.doDisconnect(), nil, true
+			accept = true
 		case "n", "N", "esc":
-			m.confirmDisconnect = false
-			return m, nil, true
 		default:
 			return m, nil, true // modal: ignore other keys while confirming
 		}
+		del := m.confirmDelete
+		m.confirmDisconnect, m.confirmDelete = false, false
+		switch {
+		case accept && del:
+			m.deleteBookmark()
+		case accept:
+			m = m.doDisconnect()
+		}
+		return m, nil, true
 	}
 
 	// The keys popover is modal: ↑/↓ scroll it, ? or esc (or q) closes it,
@@ -762,7 +770,7 @@ func (m model) handleGlobalKey(key tea.KeyMsg) (model, tea.Cmd, bool) {
 		return m, nil, true
 	}
 
-	if ks == "r" && m.screen == screenBrowser && m.lost {
+	if ks == "r" && m.screen == screenBrowser && m.lost && !m.canRetry() {
 		if m.connecting {
 			return m, nil, true
 		}
@@ -877,9 +885,16 @@ func (m model) View() string {
 		lines := overlayCenter(strings.Split(v, "\n"), m.quitConfirmBox(), max(m.width, 1))
 		v = strings.Join(lines, "\n")
 	}
-	if m.confirmDisconnect {
-		lines := overlayCenter(strings.Split(v, "\n"), m.disconnectConfirmBox(), max(m.width, 1))
-		v = strings.Join(lines, "\n")
+	if m.confirmDisconnect || m.confirmDelete {
+		box := m.disconnectConfirmBox()
+		if m.confirmDelete {
+			box = m.deleteConfirmBox()
+		}
+		lines := strings.Split(v, "\n")
+		for len(lines) < lipgloss.Height(box) {
+			lines = append(lines, "")
+		}
+		v = strings.Join(overlayCenter(lines, box, max(m.width, 1)), "\n")
 	}
 	return v
 }

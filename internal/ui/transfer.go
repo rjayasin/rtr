@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -41,6 +43,9 @@ type xfer struct {
 	eta        string
 	bytes      int64  // total bytes transferred, from the latest progress sample
 	last       string // last raw output line, used for error context
+	problem    string // first error rsync itself reported
+	problems   int    // how many it reported
+	other      string // last output line that isn't rsync's closing summary, e.g. from ssh
 	done       bool
 	cancelled  bool // user-cancelled (shown distinctly from a real error)
 	respawned  bool // one-shot guard: a re-attached process that died was respawned
@@ -224,9 +229,62 @@ func (m model) handleEvent(id int, ev transfer.Event) (tea.Model, tea.Cmd) {
 	default:
 		if ev.Line != "" {
 			x.last = ev.Line
+			x.noteProblem(ev.Line)
 		}
 		return m, rearmCmd(id, x)
 	}
+}
+
+// rsyncProblem matches an error naming its cause, such as
+// `rsync: [sender] link_stat "/a" failed: No such file or directory (2)`.
+var rsyncProblem = regexp.MustCompile(`^rsync: (?:\[[^\]]*\] )?(.+)`)
+
+// noteProblem keeps the output lines that say why a transfer failed. rsync's
+// last line only sums up the kind of failure.
+func (x *xfer) noteProblem(line string) {
+	switch {
+	case strings.HasPrefix(line, "rsync error:"), strings.HasPrefix(line, "rsync warning:"),
+		strings.Contains(line, "connection unexpectedly closed"),
+		strings.HasSuffix(line, "write error: Broken pipe (32)"): // follows from the real one
+	case rsyncProblem.MatchString(line):
+		if x.problems++; x.problems == 1 {
+			x.problem = rsyncProblem.FindStringSubmatch(line)[1]
+		}
+	default:
+		x.other = line
+	}
+}
+
+// failure says why the transfer failed, in at most w columns.
+func (x *xfer) failure(w int) string {
+	more := ""
+	if x.problems > 1 {
+		more = fmt.Sprintf(" (+%d more)", x.problems-1)
+	}
+	text := cmp.Or(x.problem, x.other, x.last, x.err.Error())
+	// The cause is usually at the end, after a path.
+	return truncateMiddle(util.Printable(text), max(w-len(more), 1)) + more
+}
+
+// canRetry reports whether the highlighted transfer has failed.
+func (m model) canRetry() bool {
+	if m.focus != focusTransfers || m.xferCursor >= len(m.transfers) {
+		return false
+	}
+	x := m.transfers[m.xferCursor]
+	return x.done && x.err != nil && !x.cancelled
+}
+
+// retry starts a failed transfer again. rsync skips what already arrived and
+// resumes from its partial file.
+func (m *model) retry(x *xfer) tea.Cmd {
+	x.done, x.err, x.handle, x.pid = false, nil, nil, 0
+	x.last, x.problem, x.other, x.problems = "", "", "", 0
+	x.startedAt, x.finishedAt = time.Time{}, time.Time{}
+	x.pct, x.bytes, x.rate, x.eta = 0, 0, "", ""
+	x.wholePct, x.pctBytes = 0, 0
+	m.persistTransfers()
+	return startCmd(x.id, x.job(m.cfg.Rsync), x.logPath)
 }
 
 // sizeScale converts the destination popover's measured source size into a
@@ -471,11 +529,12 @@ func (m model) transfersView() string {
 		case x.cancelled:
 			right = errStyle.Render("✗") + " " + dimStyle.Render("cancelled")
 		case x.done && x.err != nil:
-			detail := x.err.Error()
-			if x.last != "" {
-				detail = x.last
+			hint := ""
+			if marker != "  " {
+				hint = " • r retry"
 			}
-			right = errStyle.Render("✗") + " " + dimStyle.Render(ansi.Truncate(util.Printable(detail), 44, "…"))
+			// marker(2) + direction(2) + space + "✗ "
+			right = errStyle.Render("✗") + " " + dimStyle.Render(x.failure(m.width-7-nw-len("r retry")-3)+hint)
 		case x.done:
 			right = okStyle.Render("✓") + " " + dimStyle.Render("→ "+util.Printable(x.dest)+x.doneStats())
 		default:
@@ -514,11 +573,20 @@ func (m model) disconnectConfirmBox() string {
 	if m.session != nil {
 		host = util.Printable(m.session.Bookmark.Label())
 	}
-	buttons := choiceButton("Yes", m.disconnectChoice == 0) +
-		"     " + choiceButton("No", m.disconnectChoice == 1)
+	return m.yesNoBox("Disconnect", "Disconnect from "+host+"?")
+}
+
+// deleteConfirmBox renders the "delete bookmark?" prompt.
+func (m model) deleteConfirmBox() string {
+	return m.yesNoBox("Delete bookmark", "Delete "+util.Printable(m.cfg.Bookmarks[m.bmCursor].Label())+"?")
+}
+
+func (m model) yesNoBox(title, question string) string {
+	buttons := choiceButton("Yes", m.confirmChoice == 0) +
+		"     " + choiceButton("No", m.confirmChoice == 1)
 	inner := strings.Join([]string{
-		okStyle.Render("Disconnect"),
-		"Disconnect from " + host + "?",
+		okStyle.Render(title),
+		question,
 		"",
 		buttons,
 	}, "\n")
